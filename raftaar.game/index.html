@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>Raftaar — The Racing Game</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="home">
+    <div id="shade"></div>
+    <main id="menu">
+      <section id="home">
+        <h1>RAFTAAR</h1>
+        <div class="subtitle">THE RACING GAME</div>
+        <div class="laps">
+          <h3>Number of laps</h3>
+          <div id="laps" class="row"></div>
+        </div>
+        <button class="primary" id="begin">Choose car <span>→</span></button>
+        <p id="error" role="alert">Loading the circuit…</p>
+      </section>
+      <section id="garage" hidden>
+        <button class="back" data-page="home">‹ &nbsp; Back</button>
+        <h2>Choose car</h2>
+        <div id="cars" class="choices"></div>
+        <button class="primary" data-page="climate">
+          Choose weather <span>→</span>
+        </button>
+      </section>
+      <section id="climate" hidden>
+        <button class="back" data-page="garage">‹ &nbsp; Back</button>
+        <h2>Choose weather</h2>
+        <div id="weather" class="choices"></div>
+        <h3>Trackside</h3>
+        <div id="props" class="row"></div>
+        <button class="primary" data-page="connect">
+          Continue <span>→</span>
+        </button>
+      </section>
+      <section id="connect" hidden>
+        <button class="back" data-page="climate">‹ &nbsp; Back</button>
+        <h2>Connect phone</h2>
+        <div class="panel">
+          <canvas id="qr" hidden></canvas><b id="status" role="status"></b>
+          <p id="help"></p>
+          <button id="retry" hidden>Try again</button>
+        </div>
+        <p>Keyboard · ← → steer &nbsp; ↓ brake &nbsp; Space boost</p>
+        <button class="primary" id="start">Start race <span>→</span></button>
+      </section>
+      <section id="finish" hidden>
+        <h3>Congratulations!</h3>
+        <h2 id="rank"></h2>
+        <div class="panel row">
+          <div>Race time<strong id="total"></strong></div>
+          <div>Best lap<strong id="best"></strong></div>
+        </div>
+        <button class="primary" id="again">Replay <span>↻</span></button>
+        <button data-page="home">Main menu</button>
+      </section>
+    </main>
+    <main id="race" hidden>
+      <div id="top">
+        <div>POSITION<strong id="place"></strong></div>
+        <div>LAP<strong id="lap"></strong></div>
+        <div>TIME<strong id="clock"></strong></div>
+        <button id="pause" aria-label="Pause">Ⅱ</button>
+      </div>
+      <div id="call"></div>
+      <canvas width="210" height="210" id="map"></canvas>
+      <div id="speedbox">
+        <strong id="speed"></strong> KM/H
+        <div id="bar"><div id="fill"></div></div>
+        <span id="nitro">BOOST</span>
+      </div>
+      <div class="touch">
+        <button data-key="ArrowLeft">←</button
+        ><button data-key="ArrowRight">→</button
+        ><button data-key="ArrowDown">Brake</button
+        ><button data-key="Space">Boost</button>
+      </div>
+      <div id="paused" hidden>
+        <div class="panel">
+          <h2>Paused</h2>
+          <button class="primary" id="resume">Resume</button
+          ><button data-page="home">Main menu</button>
+        </div>
+      </div>
+    </main>
+    <script src="alpine.js"></script>
+    <script src="engine.js"></script>
+    <script src="pair.js"></script>
+    <script src="game.js"></script>
+  </body>
+</html>
