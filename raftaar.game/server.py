@@ -18,11 +18,52 @@ ROOT = Path(__file__).resolve().parent
 SSL_DIR = ROOT / '.ssl'
 PIN = str(1000 + secrets.randbelow(9000))
 TOKEN = secrets.token_urlsafe(24)
-PUBLIC = {'phone.html', 'pair.js', 'style.css'}
-DESKTOP = {'index.html', 'game.js', 'engine.js', 'cover.jpg', 'alpine.js', 'trees.js'} | {f'c{i}.js' for i in range(5)}
+
+PUBLIC = {
+    'phone.html',
+    'css/style.css',
+    'css/phone.css',
+    'js/pair.js',
+}
+
+DESKTOP = {
+    'index.html',
+    'vendor/engine.js',
+    'assets/cover.jpg',
+    'assets/alpine.js',
+    'assets/trees.js',
+    'js/game/config.js',
+    'js/game/graphics.js',
+    'js/game/world.js',
+    'js/game/assets.js',
+    'js/game/effects.js',
+    'js/game/hud.js',
+    'js/game/main.js',
+} | {f'assets/cars/c{i}.js' for i in range(5)}
+
+MIME_TYPES = {
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+}
+
+LOOPBACK_ADDRS = {'127.0.0.1', '::1', '::ffff:127.0.0.1'}
+
 updates = Condition()
 version = 0
 controls = b'{}'
+link = ''
+
+
+def guess_mime(name):
+    suffix = Path(name).suffix.lower()
+    return MIME_TYPES.get(suffix) or mimetypes.guess_type(name)[0] or 'application/octet-stream'
 
 
 def find_openssl():
@@ -45,11 +86,15 @@ def ensure_cert(ip):
     cert = SSL_DIR / 'cert.pem'
     key = SSL_DIR / 'key.pem'
     ip_file = SSL_DIR / 'ip.txt'
-    if cert.exists() and key.exists() and ip_file.exists() and ip_file.read_text().strip() == ip:
+    if cert.exists() and key.exists() and ip_file.exists() and ip_file.read_text(encoding='utf-8').strip() == ip:
         return cert, key
     openssl = find_openssl()
     if not openssl:
         raise RuntimeError('OpenSSL not found. Install Git for Windows or OpenSSL to use --https.')
+    san_ips = ['127.0.0.1']
+    if ip != '127.0.0.1':
+        san_ips.append(ip)
+    san = ','.join(['DNS:localhost'] + [f'IP:{addr}' for addr in san_ips])
     cfg = SSL_DIR / 'openssl.cnf'
     cfg.write_text(
         f"""[req]
@@ -61,7 +106,7 @@ prompt = no
 CN = {ip}
 
 [ext]
-subjectAltName = DNS:localhost,IP:127.0.0.1,IP:{ip}
+subjectAltName = {san}
 basicConstraints = CA:FALSE
 keyUsage = digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
@@ -85,7 +130,11 @@ extendedKeyUsage = serverAuth
 def local_ip():
     if sys.platform == 'darwin':
         for interface in ['en0', 'en1', 'en2']:
-            result = subprocess.run(['/usr/sbin/ipconfig', 'getifaddr', interface], capture_output=True, text=True)
+            result = subprocess.run(
+                ['/usr/sbin/ipconfig', 'getifaddr', interface],
+                capture_output=True,
+                text=True,
+            )
             if result.returncode == 0 and result.stdout.strip():
                 return result.stdout.strip()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -96,36 +145,62 @@ def local_ip():
             return '127.0.0.1'
 
 
+class RaceHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 class RaceServer(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, *args):
         pass
 
-    def respond(self, data, kind='text/plain', code=200):
-        self.send_response(code)
-        self.send_header('Content-Type', kind)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
-        self.wfile.write(data)
+    def respond(self, data, kind='text/plain; charset=utf-8', code=200):
+        try:
+            self.send_response(code)
+            self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            if data:
+                self.wfile.write(data)
+        except OSError:
+            return
 
     def do_GET(self):
         url = urlsplit(self.path)
-        name = url.path[1:] or 'index.html'
-        local = self.client_address[0] in ('127.0.0.1', '::1')
+        name = url.path.lstrip('/') or 'index.html'
+        if name == 'favicon.ico':
+            self.respond(b'', 'image/x-icon', code=204)
+            return
+        local = self.client_address[0] in LOOPBACK_ADDRS
         if name in PUBLIC or (local and name in DESKTOP):
-            self.respond((ROOT / name).read_bytes(), mimetypes.guess_type(name)[0] or 'application/octet-stream')
-        elif local and name == 'session':
-            self.respond(json.dumps(dict(pin=PIN, link=link, token=TOKEN)).encode(), 'application/json')
-        elif local and name == 'events' and parse_qs(url.query).get('token') == [TOKEN]:
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/event-stream')
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('Connection', 'close')
-            self.end_headers()
-            seen = version
+            target = (ROOT / name).resolve()
             try:
+                target.relative_to(ROOT)
+            except ValueError:
+                self.send_error(403)
+                return
+            if not target.is_file():
+                self.send_error(404)
+                return
+            self.respond(target.read_bytes(), guess_mime(name))
+        elif local and name == 'session':
+            payload = json.dumps({'pin': PIN, 'link': link, 'token': TOKEN}).encode('utf-8')
+            self.respond(payload, 'application/json; charset=utf-8')
+        elif local and name == 'events':
+            token = parse_qs(url.query).get('token', [''])[0]
+            if not secrets.compare_digest(token, TOKEN):
+                self.send_error(403)
+                return
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                seen = version
                 self.wfile.write(b': connected\n\n')
                 self.wfile.flush()
                 while True:
@@ -143,31 +218,38 @@ class RaceServer(BaseHTTPRequestHandler):
     def do_POST(self):
         global controls, version
         url = urlsplit(self.path)
-        if url.path != '/control' or parse_qs(url.query).get('pin') != [PIN]:
+        pin = parse_qs(url.query).get('pin', [''])[0]
+        if url.path != '/control' or not secrets.compare_digest(pin, PIN):
             self.send_error(403)
             return
         try:
             length = int(self.headers.get('Content-Length', '0'))
             if not 0 < length <= 256:
-                raise ValueError
+                raise ValueError('Invalid content length')
             data = json.loads(self.rfile.read(length))
             steer = float(data['steer'])
             if not math.isfinite(steer):
-                raise ValueError
+                raise ValueError('Non-finite steer value')
+            payload = json.dumps({
+                'steer': max(-1.0, min(1.0, steer)),
+                'boost': data.get('boost') is True,
+                'brake': data.get('brake') is True,
+            }).encode('utf-8')
             with updates:
-                controls = json.dumps(dict(steer=max(-1,min(1,steer)), boost=data.get('boost') is True,
-                                           brake=data.get('brake') is True)).encode()
+                controls = payload
                 version += 1
                 updates.notify_all()
             self.respond(b'ok')
         except (ValueError, KeyError, TypeError):
             self.send_error(400)
+        except OSError:
+            return
 
 
 if __name__ == '__main__':
     use_https = '--https' in sys.argv
     ip = local_ip()
-    with ThreadingHTTPServer(('0.0.0.0', 0), RaceServer) as server:
+    with RaceHTTPServer(('0.0.0.0', 0), RaceServer) as server:
         scheme = 'http'
         if use_https:
             cert, key = ensure_cert(ip)
@@ -183,7 +265,7 @@ if __name__ == '__main__':
         print('Phone on the same Wi-Fi:', link, flush=True)
         if use_https:
             print('Note: Self-signed cert -> tap Advanced -> Proceed on both computer and phone.', flush=True)
-        print('Keep this window open. Press Ctrl+C to stop.')
+        print('Keep this window open. Press Ctrl+C to stop.', flush=True)
         if sys.platform == 'darwin':
             subprocess.Popen(['open', desktop])
         try:

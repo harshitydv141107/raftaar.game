@@ -19,10 +19,14 @@ If you cannot scan, open the phone URL printed by the server. Both devices must
 be able to reach each other on Wi-Fi. Ctrl+C in Terminal stops the server.
 
 TILT OVER HTTPS
-For motion sensor controls, serve the game through static HTTPS hosting.
-Include index.html, phone.html, style.css, cover.jpg, game.js, pair.js, engine.js,
-alpine.js and c0.js through c4.js at the same level. The glb_original folder
-contains the source assets and is unnecessary for hosting.
+For local Wi-Fi tilt controls, run python3 server.py --https (Windows:
+py server.py --https) with OpenSSL installed, and accept the self-signed
+certificate warning on both computer and phone.
+
+Alternatively, serve the game through static HTTPS hosting. Preserve the folder
+structure and include index.html, phone.html, css/, js/, vendor/ and assets/
+(including assets/trees.js and assets/cars/c0.js through c4.js). The
+glb_original folder contains the source assets and is unnecessary for hosting.
 Open the HTTPS page on the computer, then scan the QR code. Alternatively,
 open phone.html on that site and enter the four-digit code. The HTTPS version
 loads PeerJS from jsDelivr and uses PeerJS signaling. Both devices need internet
@@ -31,5 +35,5 @@ Tap Enable tilt and allow motion access. Hold your phone at a slight angle
 and tap Recenter. Tilt left or right to steer, tip forward to boost.
 You can always use the touch buttons if sensors are unavailable.
 
-The in-game cars use the supplied c0–c4 assets. Wings of Freedom uses its
-lighter racing model. All five original GLB files are in glb_original.
+The in-game cars use the supplied assets/cars/c0–c4 assets. Wings of Freedom
+uses its lighter racing model. All five original GLB files are in glb_original.

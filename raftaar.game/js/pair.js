@@ -1,6 +1,8 @@
 "use strict";
+
 const byId = (id) => document.getElementById(id);
 const limitInput = (v, low, high) => Math.max(low, Math.min(high, v));
+const angleDelta = (a, b) => Math.atan2(Math.sin(((a - b) * Math.PI) / 180), Math.cos(((a - b) * Math.PI) / 180)) * (180 / Math.PI);
 const prefix = "raftaar-racer-pilot-v1-";
 let peerLibrary;
 
@@ -21,6 +23,7 @@ function loadPeer() {
       };
       script.onerror = () => {
         clearTimeout(timeout);
+        script.remove();
         reject(new Error("Check your internet connection and try again."));
       };
       document.head.append(script);
@@ -31,15 +34,20 @@ function loadPeer() {
   }
   return peerLibrary;
 }
+
 const params = new URLSearchParams(location.search);
-let remoteInput = {},
-  lastInput = -Infinity,
-  hostPeer,
-  localPair,
-  joining = false;
+let remoteInput = {};
+let lastInput = -Infinity;
+let hostPeer = null;
+let localPair = null;
+let eventStream = null;
+let streamHealthy = true;
+let joining = false;
+
 function readPhone() {
   return performance.now() - lastInput < 420 ? remoteInput : {};
 }
+
 function receive(data) {
   if (!Number.isFinite(data?.steer)) return;
   remoteInput = {
@@ -49,49 +57,76 @@ function receive(data) {
   };
   lastInput = performance.now();
 }
+
+function closeLocalStream() {
+  if (eventStream) {
+    eventStream.close();
+    eventStream = null;
+  }
+  localPair = null;
+  streamHealthy = true;
+}
+
 async function pairPhone() {
-  const status = byId("status"),
-    hint = byId("help"),
-    qr = byId("qr");
-  if (joining || localPair || hostPeer?.open) return;
+  const status = byId("status");
+  const hint = byId("help");
+  const qr = byId("qr");
+  if (!status || !hint || !qr) return;
+  if (joining || (localPair && streamHealthy) || hostPeer?.open) return;
+
   if (location.protocol === "file:") {
     status.textContent = "Keyboard ready";
     hint.textContent =
-      "For the phone QR code (+ tilt), run python server.py --https in the game folder and open the https://127.0.0.1:... address it prints. You can start with the keyboard now.";
+      "For the phone QR code (+ tilt), run python3 server.py --https (or py server.py --https on Windows) in the raftaar.game folder and open the https://127.0.0.1:... address it prints. You can start with the keyboard now.";
     return;
   }
+
   joining = true;
   byId("retry").hidden = true;
   qr.hidden = true;
   status.textContent = "Preparing QR code…";
-  let link = "",
-    code = "";
+  let link = "";
+  let code = "";
+
   try {
     const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(
       location.hostname,
     );
-    if (isLoopback && (location.protocol === "http:" || location.protocol === "https:")) {
+    if (
+      isLoopback &&
+      (location.protocol === "http:" || location.protocol === "https:")
+    ) {
       const res = await fetch("/session").catch(() => null);
       if (res && res.ok) {
+        closeLocalStream();
         localPair = await res.json();
         code = localPair.pin;
         link = localPair.link;
-        const stream = new EventSource("/events?token=" + localPair.token);
-        stream.onmessage = (e) => {
+        streamHealthy = true;
+        eventStream = new EventSource("/events?token=" + encodeURIComponent(localPair.token));
+        eventStream.onopen = () => {
+          streamHealthy = true;
+        };
+        eventStream.onmessage = (e) => {
+          streamHealthy = true;
           try {
             receive(JSON.parse(e.data));
           } catch {}
         };
-        stream.onerror = () => {
+        eventStream.onerror = () => {
+          streamHealthy = false;
           status.textContent = "Reconnecting to your computer…";
+          byId("retry").hidden = false;
         };
       } else if (location.protocol === "http:") {
         throw Error("Start the included server.py on your computer.");
       }
     }
+
     if (!localPair) {
-      if (location.protocol !== "https:")
+      if (location.protocol !== "https:") {
         throw Error("Use the included server or open the game over HTTPS.");
+      }
       const Peer = await loadPeer();
       for (let i = 0; i < 5; i++) {
         code = String(1000 + Math.floor(Math.random() * 9000));
@@ -137,6 +172,7 @@ async function pairPhone() {
       });
       link = new URL("phone.html?pin=" + code, location.href).href;
     }
+
     await QRCode.toCanvas(qr, link, { margin: 3, width: 256 });
     qr.hidden = false;
     hint.textContent = localPair
@@ -146,11 +182,17 @@ async function pairPhone() {
         link.split("?")[0] +
         " and enter the code."
       : "Scan to pair, or open phone.html on this site and enter the code.";
-    const update = () =>
-      (status.textContent =
+
+    const update = () => {
+      if (localPair && !streamHealthy) {
+        status.textContent = "Reconnecting to your computer…";
+        return;
+      }
+      status.textContent =
         performance.now() - lastInput < 1250
           ? "Phone connected"
-          : "Pairing code · " + code);
+          : "Pairing code · " + code;
+    };
     update();
     clearInterval(window.pairTimer);
     window.pairTimer = setInterval(update, 400);
@@ -162,28 +204,36 @@ async function pairPhone() {
     joining = false;
   }
 }
+
 function controller() {
-  const keys = new Set(),
-    message = byId("state"),
-    pin = byId("pin"),
-    form = byId("join");
-  let peer,
-    channel,
-    localCode,
-    tilt = 0,
-    boost = false,
-    zero = null,
-    sample,
-    posting = false;
+  const keys = new Set();
+  const message = byId("state");
+  const pin = byId("pin");
+  const form = byId("join");
+  let peer;
+  let channel;
+  let localCode = null;
+  let tilt = 0;
+  let boost = false;
+  let zero = null;
+  let sample;
+  let posting = false;
+  let tiltListening = false;
+  let sensorTimeout = null;
+
   const local =
     location.protocol === "http:" || params.get("mode") === "local";
   const prompt = (msg) => {
     message.textContent = msg;
     form.hidden = false;
   };
+
   async function connect() {
-    const code = pin.value;
-    if (!/^\d{4}$/.test(code)) return;
+    const code = pin.value.trim();
+    if (!/^\d{4}$/.test(code)) {
+      prompt("Enter the 4-digit pairing code.");
+      return;
+    }
     message.textContent = "Connecting…";
     form.hidden = true;
     if (local) {
@@ -220,13 +270,17 @@ function controller() {
       prompt(e.message);
     }
   }
+
   form.onsubmit = (e) => {
     e.preventDefault();
     connect();
   };
+
   async function send() {
+    const right = keys.has("right");
+    const left = keys.has("left");
     const data = {
-      steer: Number(keys.has("right")) - Number(keys.has("left")) || tilt,
+      steer: right || left ? Number(right) - Number(left) : tilt,
       boost: keys.has("boost") || boost,
       brake: keys.has("brake"),
     };
@@ -237,16 +291,21 @@ function controller() {
       typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), 1500) : null;
     try {
-      const response = await fetch("/control?pin=" + localCode, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-        signal: ctrl?.signal,
-      });
+      const response = await fetch(
+        "/control?pin=" + encodeURIComponent(localCode),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+          signal: ctrl?.signal,
+        },
+      );
       if (!response.ok) {
         localCode = null;
         prompt("Check the code on the race screen.");
-      } else message.textContent = "Connected";
+      } else {
+        message.textContent = "Connected";
+      }
     } catch {
       message.textContent = "Reconnecting…";
     } finally {
@@ -254,6 +313,7 @@ function controller() {
       posting = false;
     }
   }
+
   for (const b of document.querySelectorAll("[data-key]")) {
     b.onpointerdown = (e) => {
       e.preventDefault();
@@ -271,20 +331,22 @@ function controller() {
           send();
         };
   }
+
   if (!window.isSecureContext) {
     byId("tip").textContent =
       "Use the touch buttons on Wi-Fi. Tilt requires the HTTPS version.";
     byId("tilt").disabled = byId("center").disabled = true;
   }
+
   function orient(e) {
     if (e.gamma == null || e.beta == null) return;
     const angle =
       ((screen.orientation?.angle || window.orientation || 0) * Math.PI) / 180;
-    const b = (e.beta * Math.PI) / 180,
-      g = (e.gamma * Math.PI) / 180;
-    const x = -Math.cos(b) * Math.sin(g),
-      y = Math.sin(b),
-      z = Math.cos(b) * Math.cos(g);
+    const b = (e.beta * Math.PI) / 180;
+    const g = (e.gamma * Math.PI) / 180;
+    const x = -Math.cos(b) * Math.sin(g);
+    const y = Math.sin(b);
+    const z = Math.cos(b) * Math.cos(g);
     sample = {
       roll:
         (Math.asin(
@@ -301,33 +363,42 @@ function controller() {
       byId("tip").textContent =
         "Tilt active. Tip forward to boost. Tap Recenter after changing grip.";
     }
-    const delta = sample.roll - zero.roll;
+    const delta = angleDelta(sample.roll, zero.roll);
     tilt = Math.sign(delta) * limitInput((Math.abs(delta) - 2) / 23, 0, 1);
-    boost = sample.pitch - zero.pitch < -17;
+    boost = angleDelta(sample.pitch, zero.pitch) < -17;
   }
+
   byId("center").onclick = () => {
     zero = null;
     tilt = 0;
     boost = false;
   };
+
   byId("tilt").onclick = async () => {
     try {
       if (!window.DeviceOrientationEvent) throw Error();
       if (
         DeviceOrientationEvent.requestPermission &&
         (await DeviceOrientationEvent.requestPermission()) !== "granted"
-      )
+      ) {
         throw Error();
+      }
+      if (!tiltListening) {
+        tiltListening = true;
+        addEventListener("deviceorientation", orient);
+      }
       byId("tip").textContent = "Waiting for motion data…";
-      addEventListener("deviceorientation", orient);
-      setTimeout(() => {
-        if (!sample)
+      clearTimeout(sensorTimeout);
+      sensorTimeout = setTimeout(() => {
+        if (!sample) {
           byId("tip").textContent = "No sensor data. Use the touch buttons.";
+        }
       }, 2500);
     } catch {
       byId("tip").textContent = "Tilt unavailable. Use the touch buttons.";
     }
   };
+
   document.onvisibilitychange = () => {
     keys.clear();
     tilt = 0;
@@ -335,16 +406,22 @@ function controller() {
     zero = null;
     send();
   };
+
   setInterval(() => {
     if (!document.hidden) send();
   }, 40);
+
   pin.value = params.get("pin") || "";
   if (pin.value) connect();
 }
-if (byId("join")) controller();
-else
+
+if (byId("join")) {
+  controller();
+} else if (byId("retry")) {
   byId("retry").onclick = () => {
     hostPeer?.destroy();
     hostPeer = null;
+    closeLocalStream();
     pairPhone();
   };
+}

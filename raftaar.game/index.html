@@ -7,10 +7,11 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <title>Raftaar — The Racing Game</title>
-    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="css/style.css" />
   </head>
   <body class="home">
     <div id="shade"></div>
+    <div id="notice" role="alert" hidden></div>
     <main id="menu">
       <section id="home">
         <h1>RAFTAAR</h1>
@@ -90,10 +91,16 @@
         </div>
       </div>
     </main>
-    <script src="alpine.js"></script>
-    <script src="trees.js"></script>
-    <script src="engine.js"></script>
-    <script src="pair.js"></script>
-    <script src="game.js"></script>
+    <script src="assets/alpine.js"></script>
+    <script src="assets/trees.js"></script>
+    <script src="vendor/engine.js"></script>
+    <script src="js/pair.js"></script>
+    <script src="js/game/config.js"></script>
+    <script src="js/game/graphics.js"></script>
+    <script src="js/game/world.js"></script>
+    <script src="js/game/assets.js"></script>
+    <script src="js/game/effects.js"></script>
+    <script src="js/game/hud.js"></script>
+    <script src="js/game/main.js"></script>
   </body>
 </html>

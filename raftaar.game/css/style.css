@@ -23,6 +23,21 @@ body {
 canvas#view,
 #shade,
 main,
+#notice {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 20;
+  max-width: min(380px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: #3a1414e6;
+  border: 1px solid #ff7a6488;
+  color: #ffe3de;
+  font-size: 13px;
+  line-height: 1.4;
+  backdrop-filter: blur(12px);
+}
 #paused {
   position: fixed;
   inset: 0;
@@ -39,7 +54,7 @@ body.home #shade {
   background:
     linear-gradient(90deg, #02080fec, #07121b96 35%, transparent 75%),
     linear-gradient(0deg, #0006, transparent 45%),
-    url(cover.jpg) center/cover;
+    url(../assets/cover.jpg) center/cover;
 }
 #menu {
   overflow: auto;
@@ -308,6 +323,21 @@ strong {
   font-style: italic;
   text-shadow: 0 8px 32px #0009;
 }
+#notice {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 20;
+  max-width: min(380px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: #3a1414e6;
+  border: 1px solid #ff7a6488;
+  color: #ffe3de;
+  font-size: 13px;
+  line-height: 1.4;
+  backdrop-filter: blur(12px);
+}
 #paused {
   display: grid;
   place-items: center;
@@ -352,7 +382,7 @@ strong {
   body.home #shade {
     background:
       linear-gradient(0deg, #060912f5, transparent 100%),
-      url(cover.jpg) 65% center/cover;
+      url(../assets/cover.jpg) 65% center/cover;
   }
   #garage,
   #climate,
