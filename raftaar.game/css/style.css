@@ -409,6 +409,22 @@ strong {
   }
 }
 
+#fs-btn-menu {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 10;
+  padding: 10px 14px;
+  font-size: 18px;
+  line-height: 1;
+  border-radius: 14px;
+}
+#top .fs-btn {
+  padding: 9px 13px;
+  font-size: 16px;
+  line-height: 1;
+}
+
 /* Graphics Entry Button */
 .gfx-entry {
   display: flex;
