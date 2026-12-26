@@ -57,7 +57,7 @@ async function pairPhone() {
   if (location.protocol === "file:") {
     status.textContent = "Keyboard ready";
     hint.textContent =
-      "For the phone QR code, run python3 server.py in the game folder and open the address it prints. You can start with the keyboard now.";
+      "For the phone QR code (+ tilt), run python server.py --https in the game folder and open the https://127.0.0.1:... address it prints. You can start with the keyboard now.";
     return;
   }
   joining = true;
@@ -67,21 +67,29 @@ async function pairPhone() {
   let link = "",
     code = "";
   try {
-    if (
-      location.protocol === "http:" &&
-      ["127.0.0.1", "localhost"].includes(location.hostname)
-    ) {
-      const res = await fetch("/session");
-      if (!res.ok) throw Error("Start the included server.py on your Mac.");
-      localPair = await res.json();
-      code = localPair.pin;
-      link = localPair.link;
-      const stream = new EventSource("/events?token=" + localPair.token);
-      stream.onmessage = (e) => receive(JSON.parse(e.data));
-      stream.onerror = () => {
-        status.textContent = "Reconnecting to your Mac…";
-      };
-    } else {
+    const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(
+      location.hostname,
+    );
+    if (isLoopback && (location.protocol === "http:" || location.protocol === "https:")) {
+      const res = await fetch("/session").catch(() => null);
+      if (res && res.ok) {
+        localPair = await res.json();
+        code = localPair.pin;
+        link = localPair.link;
+        const stream = new EventSource("/events?token=" + localPair.token);
+        stream.onmessage = (e) => {
+          try {
+            receive(JSON.parse(e.data));
+          } catch {}
+        };
+        stream.onerror = () => {
+          status.textContent = "Reconnecting to your computer…";
+        };
+      } else if (location.protocol === "http:") {
+        throw Error("Start the included server.py on your computer.");
+      }
+    }
+    if (!localPair) {
       if (location.protocol !== "https:")
         throw Error("Use the included server or open the game over HTTPS.");
       const Peer = await loadPeer();
@@ -132,7 +140,9 @@ async function pairPhone() {
     await QRCode.toCanvas(qr, link, { margin: 3, width: 256 });
     qr.hidden = false;
     hint.textContent = localPair
-      ? "Same Wi-Fi · Scan for touch controls. Or open " +
+      ? (location.protocol === "https:"
+          ? "Same Wi-Fi (HTTPS) · Scan for touch + tilt controls. Or open "
+          : "Same Wi-Fi · Scan for touch controls. Or open ") +
         link.split("?")[0] +
         " and enter the code."
       : "Scan to pair, or open phone.html on this site and enter the code.";
@@ -165,7 +175,8 @@ function controller() {
     zero = null,
     sample,
     posting = false;
-  const local = location.protocol === "http:";
+  const local =
+    location.protocol === "http:" || params.get("mode") === "local";
   const prompt = (msg) => {
     message.textContent = msg;
     form.hidden = false;
@@ -222,11 +233,15 @@ function controller() {
     if (channel?.open) channel.send(data);
     if (!localCode || posting) return;
     posting = true;
+    const ctrl =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 1500) : null;
     try {
       const response = await fetch("/control?pin=" + localCode, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
-        signal: AbortSignal.timeout(1500),
+        signal: ctrl?.signal,
       });
       if (!response.ok) {
         localCode = null;
@@ -235,6 +250,7 @@ function controller() {
     } catch {
       message.textContent = "Reconnecting…";
     } finally {
+      if (timer) clearTimeout(timer);
       posting = false;
     }
   }
