@@ -205,6 +205,7 @@
     for (let i = 0; i < n; i++) {
       const sm = smokeData[smokeCursor];
       smokeCursor = (smokeCursor + 1) % MAX_SMOKE;
+      sm.kind = "smoke";
       sm.life = sm.maxLife = 0.65 + Math.random() * 0.6;
       scratchOffset.set(
         (Math.random() - 0.5) * 1.4,
@@ -221,11 +222,12 @@
     }
   }
 
-  function spawnDust(pos, scale = 0.65) {
+  function spawnDust(pos, scale = 0.65, kind = "smoke") {
     const pt = R.getActiveTuning ? R.getActiveTuning().particle : null;
     if (pt && !pt.dust) return;
     const sm = smokeData[smokeCursor];
     smokeCursor = (smokeCursor + 1) % MAX_SMOKE;
+    sm.kind = kind;
     sm.life = sm.maxLife = 0.38 + Math.random() * 0.28;
     scratchOffset.set(
       (Math.random() - 0.5) * 0.45,
@@ -238,6 +240,12 @@
       0.9 + Math.random() * 1.2,
       (Math.random() - 0.5) * 1.8,
     );
+    if (kind === "spray") {
+      sm.life = sm.maxLife = 0.24 + Math.random() * 0.12;
+      sm.v.y *= 1.5;
+      sm.v.x *= 1.7;
+      sm.v.z *= 1.7;
+    }
     sm.s = scale * (0.65 + Math.random() * 0.5);
   }
 
@@ -281,6 +289,21 @@
         sparkTmp.position.copy(sm.p);
         sparkTmp.quaternion.copy(R.cam.quaternion);
         sparkTmp.rotateZ(i + t * 1.8);
+        if (
+          sm.kind === "dust" ||
+          sm.kind === "spray" ||
+          smokeMesh.instanceColor
+        ) {
+          sparkColor.setHex(
+            sm.kind === "dust"
+              ? 0xffc087
+              : sm.kind === "spray"
+                ? 0xbcd9ff
+                : 0xffffff,
+          );
+          smokeMesh.setColorAt(i, sparkColor);
+          smokeMesh.instanceColor.needsUpdate = true;
+        }
         sparkTmp.scale.setScalar(sm.s * (0.55 + t * 1.5) * (1 - t * 0.65));
       }
       sparkTmp.updateMatrix();

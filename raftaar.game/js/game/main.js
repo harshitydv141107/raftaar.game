@@ -62,6 +62,21 @@
   const pairCooldown = new Map();
   let lapLayouts = {};
   let dustTimer = 0;
+  const rearTyre = new T.Vector3();
+  function spray(car) {
+    if (car.s < 14 || car.crashTimer > 0) return;
+    const scale = Math.min(0.76, car.s * 0.012);
+    spawnDust(
+      R.trackPoint(car.d - 1.85, car.x - 0.92, rearTyre),
+      scale,
+      "spray",
+    );
+    spawnDust(
+      R.trackPoint(car.d - 1.85, car.x + 0.92, rearTyre),
+      scale,
+      "spray",
+    );
+  }
 
   function generateNitroLayout() {
     const startPad = Math.min(60, LEN * 0.055);
@@ -361,6 +376,7 @@
     state.racers = [state.me, ...state.opponents];
     pairCooldown.clear();
     resetCrashFX();
+    chase.d = NaN;
     dustTimer = 0;
     state.shake = 0;
     state.flash = 0;
@@ -442,14 +458,31 @@
     dustTimer -= dt;
     const hardTurn = Math.abs(state.steer) > 0.55 && me.s > 30;
     const onCurb = Math.abs(me.x) > 10.1 && me.s > 16;
-    if (
-      dustTimer <= 0 &&
-      R.getActiveTuning().particle.dust &&
-      (hardTurn || (brake && me.s > 18) || onCurb)
-    ) {
-      dustTimer = me.boost ? 0.045 : 0.08;
-      spawnDust(at(me.d - 2.3, me.x - 0.8).p, onCurb ? 0.9 : 0.6);
-      spawnDust(at(me.d - 2.3, me.x + 0.8).p, onCurb ? 0.9 : 0.6);
+    if (dustTimer <= 0 && R.getActiveTuning().particle.dust) {
+      const tuning = R.getActiveTuning();
+      if (tuning.realistic && rain.visible) {
+        dustTimer = tuning.level >= 4 ? 0.1 : 0.05;
+        spray(me);
+        for (const car of state.opponents)
+          if (
+            car.finish === Infinity &&
+            Math.abs(wrappedDiff(car.d, me.d)) < 48
+          )
+            spray(car);
+      } else if (hardTurn || (brake && me.s > 18) || onCurb) {
+        dustTimer = me.boost ? 0.045 : 0.08;
+        const kind = tuning.realistic && onCurb ? "dust" : "smoke";
+        spawnDust(
+          R.trackPoint(me.d - 2.3, me.x - 0.8, rearTyre),
+          onCurb ? 0.9 : 0.6,
+          kind,
+        );
+        spawnDust(
+          R.trackPoint(me.d - 2.3, me.x + 0.8, rearTyre),
+          onCurb ? 0.9 : 0.6,
+          kind,
+        );
+      }
     }
 
     const curLap = Math.floor(me.d / LEN);
@@ -604,6 +637,63 @@
     R.performance.sample(now);
   }
 
+  const chase = {
+    d: NaN,
+    speed: 0,
+    load: 0,
+    boost: 0,
+    pace: 0,
+    rotation: new T.Quaternion(),
+  };
+  function follow(d, x, dt, s) {
+    const speed = state.me.s,
+      boost = Number(!!state.me.boost);
+    const snap = !Number.isFinite(chase.d) || Math.abs(d - chase.d) > 12;
+    const rate =
+      s.cameraResponse === "Smooth"
+        ? 6
+        : s.cameraResponse === "Direct"
+          ? 15
+          : 9;
+    const blend = snap ? 1 : 1 - Math.exp(-dt * rate);
+    const response = snap ? 1 : 1 - Math.exp(-dt * 4.2);
+    const accel = snap
+      ? 0
+      : clamp((speed - chase.speed) / (Math.max(dt, 0.001) * 32), 1);
+    chase.d = d;
+    chase.speed = speed;
+    chase.load += (accel - chase.load) * blend;
+    chase.pace += (Math.min(1, speed / MAX_SPEED) - chase.pace) * response;
+    chase.boost += (boost - chase.boost) * response;
+    state.cameraX += (x - state.cameraX) * blend;
+    const pull =
+      7.95 + chase.pace * 0.79 + chase.boost * 0.36 + chase.load * 0.16;
+    const lane = state.cameraX * 0.93;
+    R.trackPoint(d - pull, lane, cam.position).setY(
+      2.75 + chase.pace * 0.22 - chase.load * 0.085,
+    );
+    cam.lookAt(R.trackPoint(d + 10 + chase.pace * 3, lane, sight).setY(0.84));
+    if (snap) chase.rotation.copy(cam.quaternion);
+    else chase.rotation.slerp(cam.quaternion, 1 - Math.exp(-dt * rate * 2.5));
+    cam.quaternion.copy(chase.rotation);
+    cam.fov = s.speedFov ? 54 + 6 * chase.pace + 6 * chase.boost : 60;
+  }
+
+  // Stabilize the racing shadow map in the two light-space axes.
+  const shadowX = new T.Vector3(),
+    shadowY = new T.Vector3(),
+    up = new T.Vector3(0, 1, 0);
+  function focusShadow(d, x) {
+    const target = R.trackPoint(d + 9, x, sun.target.position);
+    shadowX.crossVectors(up, sunOffset).normalize();
+    shadowY.crossVectors(sunOffset, shadowX).normalize();
+    const unit = (2 * sun.shadow.camera.right) / sun.shadow.mapSize.x;
+    const u = target.dot(shadowX),
+      v = target.dot(shadowY);
+    target.addScaledVector(shadowX, Math.round(u / unit) * unit - u);
+    target.addScaledVector(shadowY, Math.round(v / unit) * unit - v);
+  }
+
   function draw(now, rDt, preview = false) {
     const tuning = R.getActiveTuning();
     const s = tuning.settings;
@@ -619,18 +709,38 @@
         renderer.shadowMap.needsUpdate = true;
 
       place(body, d, x, racing ? state.steer * 0.16 - state.me.wobble : 0);
+      if (tuning.realistic && racing) follow(d, x, rDt, s);
+      else chase.d = NaN;
       const lowLight =
         state.weather === "Night" ||
         state.weather === "Thunderstorm" ||
         state.weather === "Sunset" ||
         state.weather === "Fog";
       const braking = racing && state.braking;
+      R.poseCar(
+        body,
+        tuning.realistic,
+        racing ? d : 0,
+        racing ? state.steer : 0,
+        braking,
+        racing ? chase.load : 0,
+      );
       body.userData.lights.visible = head.visible;
       if (body.userData.tails) {
         body.userData.tails.visible = lowLight || braking;
-        const tailScale = braking ? 1.4 : 1.0;
+        const tailScale = tuning.realistic
+          ? braking
+            ? 0.98
+            : 0.54
+          : braking
+            ? 1.4
+            : 1.0;
         body.userData.tails.children.forEach((sp) =>
-          sp.scale.set(0.95 * tailScale, 0.52 * tailScale, 1),
+          sp.scale.set(
+            0.95 * tailScale,
+            (tuning.realistic ? 0.38 : 0.52) * tailScale,
+            1,
+          ),
         );
       }
       if (body.userData.flames) {
@@ -642,7 +752,10 @@
             f.scale.set(
               1,
               1,
-              flicker * (0.85 + tuning.particle.fxScale * 0.38),
+              flicker *
+                (tuning.realistic
+                  ? 0.66
+                  : 0.85 + tuning.particle.fxScale * 0.38),
             ),
           );
         }
@@ -658,6 +771,11 @@
           tuning.profile.mid,
         );
         R.setCarLOD(o.m, lod);
+        const turn =
+          tuning.realistic && !lod
+            ? clamp(-Math.sin(R.heading(o.d + 4) - R.heading(o.d)) * 2, 1)
+            : 0;
+        R.poseCar(o.m, tuning.realistic, o.d, turn, false, 0);
         o.m.userData.lights.visible = head.visible && lod < 2;
         if (o.m.userData.tails)
           o.m.userData.tails.visible = lowLight && lod < 2;
@@ -700,7 +818,9 @@
       R.updateScenery(pos, tuning);
       const animalDistSq = tuning.env.animalDist * tuning.env.animalDist;
       for (const a of zoo) {
-        a.visible = a.position.distanceToSquared(pos) < animalDistSq;
+        a.visible =
+          !(tuning.realistic && R.inPaddock(a.position)) &&
+          a.position.distanceToSquared(pos) < animalDistSq;
         if (a.visible) {
           const level = R.detailLevel(
             a.position.distanceToSquared(pos),
@@ -727,7 +847,8 @@
       sun.target.position.copy(pos);
       const sunY = state.weather === "Sunset" ? 19 : 46;
       sunOffset.set(-34, sunY, -42);
-      sun.position.copy(pos).add(sunOffset);
+      if (tuning.realistic && tuning.shadow.enabled) focusShadow(d, x);
+      sun.position.copy(sun.target.position).add(sunOffset);
       refreshLiveReflections(now);
 
       if (rain.visible && (!state.paused || preview)) {
@@ -736,34 +857,44 @@
         for (let i = 1; i < activeRain * 6; i += 6) {
           rainPoints[i] -= rDt * 31;
           if (rainPoints[i] < 0) rainPoints[i] += 26;
-          rainPoints[i + 3] = rainPoints[i] - 0.9;
+          rainPoints[i + 3] =
+            rainPoints[i] - (tuning.realistic ? 0.36 + 0.095 * (i % 7) : 0.9);
         }
         rainGeo.attributes.position.needsUpdate = true;
         if (Math.random() < rDt / 7) state.flash = 0.16;
         state.flash = Math.max(0, state.flash - rDt);
-        hemi.intensity = R.WEATHER_MODES[state.weather][4] + state.flash * 10;
-        sun.intensity = R.WEATHER_MODES[state.weather][3] + state.flash * 16;
+        hemi.intensity =
+          R.WEATHER_MODES[state.weather][4] * (tuning.realistic ? 0.95 : 1) +
+          state.flash * (tuning.realistic ? 5 : 10);
+        sun.intensity =
+          R.WEATHER_MODES[state.weather][3] * (tuning.realistic ? 0.6 : 1) +
+          state.flash * (tuning.realistic ? 9 : 16);
       }
 
       if (cam.view?.enabled) cam.clearViewOffset();
       let motionAmount = 0;
       if (racing) {
-        state.cameraX += (x - state.cameraX) * (1 - Math.exp(-rDt * 8));
-        R.trackPoint(d - 8.6, state.cameraX * 0.9, cam.position).setY(3.05);
-        cam.lookAt(R.trackPoint(d + 11, state.cameraX * 0.9, sight).setY(0.88));
+        if (!tuning.realistic) {
+          state.cameraX += (x - state.cameraX) * (1 - Math.exp(-rDt * 8));
+          R.trackPoint(d - 8.6, state.cameraX * 0.9, cam.position).setY(3.05);
+          cam.lookAt(
+            R.trackPoint(d + 11, state.cameraX * 0.9, sight).setY(0.88),
+          );
+        }
         if (tuning.env.cameraRoll > 0) {
           cam.rotateZ(
             -state.steer * tuning.env.cameraRoll * Math.min(1, state.me.s / 28),
           );
         }
         if (s.cameraShake && state.shake > 0.001) {
-          const amt = state.shake * 0.95;
+          const amt = state.shake * (tuning.realistic ? 0.44 : 0.95);
           cam.position.x += (Math.random() - 0.5) * amt;
           cam.position.y += (Math.random() - 0.5) * amt * 0.7;
           cam.position.z += (Math.random() - 0.5) * amt;
         }
-        cam.fov +=
-          ((state.me.boost ? 79 : 60) - cam.fov) * (1 - Math.exp(-rDt * 5));
+        if (!tuning.realistic)
+          cam.fov +=
+            ((state.me.boost ? 79 : 60) - cam.fov) * (1 - Math.exp(-rDt * 5));
         motionAmount =
           Math.max(0, (state.me.s - 26) / (MAX_SPEED * 1.4)) *
           (state.me.boost ? 1.0 : 0.42);

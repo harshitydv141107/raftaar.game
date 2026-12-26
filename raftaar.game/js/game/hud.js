@@ -161,6 +161,8 @@
         ref.set(draftSettings[key]);
       }
     }
+    for (const row of $("gfx-advanced").querySelectorAll("[data-high]"))
+      row.hidden = draftSettings.profile !== "High";
     const unsaved = $("gfx-unsaved");
     if (unsaved) unsaved.hidden = !isDraftDirty();
   }
@@ -401,6 +403,18 @@
       { value: "Ultra", label: "Ultra" },
     ]);
     // 13. Camera Shake
+    addSelect(
+      "cameraResponse",
+      "Camera sensitivity",
+      "Chase camera response",
+      ["Smooth", "Balanced", "Direct"].map((value) => ({
+        value,
+        label: value,
+      })),
+    );
+    advHost.lastChild.dataset.high = "";
+    addToggle("speedFov", "Speed-sensitive FOV", "Widen the view at speed");
+    advHost.lastChild.dataset.high = "";
     addToggle("cameraShake", "Camera Shake", "Impact vibration feedback");
     addToggle("ao", "Ambient Occlusion", "Depth-based contact shading");
     addToggle("adaptive", "Adaptive Graphics", "Adjust quality during racing");

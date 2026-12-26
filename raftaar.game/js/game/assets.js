@@ -15,9 +15,13 @@
     for (const m of paintMaterials) {
       if (!surfaceMaps.has(m))
         surfaceMaps.set(m, {
+          onBeforeCompile: m.onBeforeCompile,
+          clearcoatRoughness: m.clearcoatRoughness,
+          reflectivity: m.reflectivity,
           normalMap: m.normalMap,
           roughnessMap: m.roughnessMap,
         });
+      Object.assign(m, surfaceMaps.get(m));
       if (isSimplified) {
         m.normalMap = m.roughnessMap = null;
         m.clearcoat = 0.0;
@@ -25,12 +29,12 @@
         m.roughness = 0.45;
         m.envMapIntensity = 0.18;
       } else {
-        Object.assign(m, surfaceMaps.get(m));
         m.clearcoat = tuning.settings.reflectionQuality === "Low" ? 0.55 : 1.0;
         m.metalness = m.userData.baseMetal ?? 0.45;
         m.roughness = m.userData.baseRough ?? 0.22;
         m.envMapIntensity = (m.userData.baseEnv || 2.1) * refl.envScale;
       }
+      R.setFinish(m, tuning, surfaceMaps.get(m));
       m.needsUpdate = true;
     }
   }
@@ -131,6 +135,8 @@
         n.material.userData.baseRough = 0.16;
         paintMaterials.add(n.material);
       }
+      n.material.userData.carId = i;
+      n.material.userData.sourceName = old.name;
       shared.set(key, n.material);
     });
 
@@ -186,6 +192,12 @@
           indices.push(start + (geo.index?.getX(i) ?? i));
       }
       const attributes = {
+        axleId: R.labelWheels(
+          material.userData.carId,
+          levels[0].children.length,
+          positions,
+          indices,
+        ),
         position: new T.Float32BufferAttribute(positions, 3),
         normal: new T.Float32BufferAttribute(normals, 3),
         uv: new T.Float32BufferAttribute(uvs, 2),
@@ -352,6 +364,9 @@
     scene.add(g);
     const shadow = add(contactGeo, contactMat, 0, 0.056, 0, g);
     shadow.castShadow = false;
+    g.userData.shadow = shadow;
+    g.userData.originalContact = contact;
+    g.userData.carId = i;
     const lights = new T.Group();
     for (const x of [-0.72, 0.72]) {
       const sp = new T.Sprite(beam);

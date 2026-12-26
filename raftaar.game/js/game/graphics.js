@@ -271,6 +271,7 @@
     });
   }
 
+  const skyPosition = new T.Vector3();
   function refreshLiveReflections(now, force = false) {
     const tuning = R.getActiveTuning();
     const refl = tuning.reflection;
@@ -300,7 +301,7 @@
     const previous = scene.environment;
     const shadowUpdate = ren.shadowMap.autoUpdate;
     const shadowDirty = ren.shadowMap.needsUpdate;
-    const position = sky.position.clone();
+    const position = skyPosition.copy(sky.position);
     const visible = body.visible;
     try {
       body.visible = false;
@@ -308,9 +309,11 @@
       cubeCam.position.copy(body.position).setY(1.35);
       sky.position.copy(cubeCam.position);
       ren.shadowMap.autoUpdate = ren.shadowMap.needsUpdate = false;
+      if (tuning.realistic) R.circuit?.excludeFromProbe(true);
       cubeCam.update(ren, scene);
       liveEnvRT = pmrem.fromCubemap(cubeRT.texture, liveEnvRT);
     } finally {
+      if (tuning.realistic) R.circuit?.excludeFromProbe(false);
       ren.shadowMap.autoUpdate = shadowUpdate;
       ren.shadowMap.needsUpdate = shadowDirty;
       sky.position.copy(position);
@@ -697,6 +700,8 @@
   function applyRange(tuning) {
     const far = R.WEATHER_MODES[R.state.weather][6];
     scene.fog.far = far * tuning.distance.fogScale * tuning.range;
+    if (tuning.realistic && R.state.weather === "Thunderstorm")
+      scene.fog.far *= 0.84;
     scene.fog.near = Math.min(48, scene.fog.far * 0.24);
     cam.far = tuning.distance.camFar * tuning.range;
     sky.scale.setScalar(Math.min(1, cam.far / 1000));
@@ -892,6 +897,40 @@
         (n === "Night" || stormWeather || n === "Sunset");
     }
     head.intensity = head.visible ? 148 : 0;
+    if (tuning.realistic) {
+      const night = n === "Night",
+        mist = n === "Fog";
+      // Reduce the cool fill and the specular response of dry asphalt.
+      rim.intensity *= 0.52;
+      scene.environmentIntensity *= night ? 0.68 : 0.72;
+      sky.material.color.setHex(
+        stormWeather ? 0x52606d : night ? 0x293759 : tint,
+      );
+      haze.value = mist ? 1 : stormWeather ? 0.98 : night ? 0.48 : 0.19;
+      if (stormWeather || mist) {
+        sun.intensity *= 0.6;
+        sun.castShadow = tuning.shadow.enabled;
+        hemi.intensity *= 0.95;
+      } else sun.castShadow = tuning.shadow.enabled;
+      if (night) {
+        hemi.intensity = 0.91;
+        sun.intensity = 0.72;
+      }
+      if (head.visible) head.intensity = night ? 172 : 98;
+      R.road.roughness = activeRain ? 1 : 0.82;
+      R.road.metalness = activeRain ? 0.19 : 0.015;
+      R.road.bumpScale = activeRain ? 0.012 : 0.022;
+      R.road.color.setHex(activeRain ? 0x989fa8 : 0xc5c4c0);
+      R.road.envMapIntensity =
+        (activeRain ? 1.32 : 0.54) * tuning.reflection.envScale;
+      sunGlowMat.opacity *= 0.65;
+      ren.toneMappingExposure = night ? 1.04 : tuning.profile.exposure;
+    } else {
+      R.road.color.setHex(0xffffff);
+      sun.castShadow = tuning.shadow.enabled;
+    }
+    R.circuit?.weather(n, tuning.realistic);
+    if (R.rain) R.rain.material.opacity = tuning.realistic ? 0.24 : 0.38;
     envDirty = true;
     R.state.needsRender = true;
     if (R.markOption) R.markOption("weather", n);
@@ -948,6 +987,16 @@
       sun.shadow.map.dispose();
       sun.shadow.map = null;
     }
+    const span = tuning.realistic ? 46 : 52;
+    Object.assign(sun.shadow.camera, {
+      left: -span,
+      right: span,
+      top: span,
+      bottom: -span,
+    });
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.bias = tuning.realistic ? -0.00011 : -0.00016;
+    sun.shadow.normalBias = tuning.realistic ? 0.032 : 0.026;
     ren.shadowMap.needsUpdate = true;
 
     // Texture quality (rebuilds procedural asphalt/grass/gravel cleanly only on change)
@@ -975,6 +1024,8 @@
     }
 
     ensureSkyEnv();
+
+    R.setCircuitQuality?.(tuning);
 
     // Car material simplification vs PBR glossy reflections
     if (R.setCarQuality) R.setCarQuality(tuning);
@@ -1037,6 +1088,8 @@
       }
     });
     resources.forEach((resource) => resource.dispose());
+    R.circuit?.dispose();
+    R.disposeDetail?.();
     R.releaseGrid?.(true);
     pmrem?.dispose();
     pmrem = null;

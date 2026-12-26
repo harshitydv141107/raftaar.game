@@ -122,10 +122,14 @@
       target: 60,
       near: 64,
       mid: 170,
-      exposure: 1.1,
-      glow: 0.26,
-      threshold: 1.05,
-      grade: 0.46,
+      exposure: 0.91,
+      glow: 0.14,
+      threshold: 1.42,
+      grade: 0.24,
+      realistic: true,
+      probeInterval: 1000,
+      particleDensity: 0.75,
+      sceneryDensity: 0.8,
     },
     Ultra: {
       label: "Cinematic",
@@ -172,7 +176,11 @@
   R.GRAPHICS_PRESETS = {
     Low: preset("Low", 60, 60, "Off", "Off"),
     Medium: preset("Medium", 80, 60, "Low", "FXAA"),
-    High: preset("High", 100, 0, "Medium", "FXAA"),
+    High: {
+      ...preset("High", 100, 0, "High", "FXAA"),
+      cameraResponse: "Balanced",
+      speedFov: true,
+    },
     Ultra: preset("Ultra", 120, 0, "High", "MSAA"),
   };
 
@@ -257,7 +265,10 @@
     for (const [name, preset] of Object.entries(R.GRAPHICS_PRESETS)) {
       let match = true;
       for (const k of Object.keys(preset)) {
-        if (k !== "adaptive" && settings[k] !== preset[k]) {
+        if (
+          !["adaptive", "cameraResponse", "speedFov"].includes(k) &&
+          settings[k] !== preset[k]
+        ) {
           match = false;
           break;
         }
@@ -308,6 +319,11 @@
     ]) {
       if (typeof raw[boolKey] === "boolean") base[boolKey] = raw[boolKey];
     }
+    if (base.profile === "High") {
+      if (["Smooth", "Balanced", "Direct"].includes(raw.cameraResponse))
+        base.cameraResponse = raw.cameraResponse;
+      if (typeof raw.speedFov === "boolean") base.speedFov = raw.speedFov;
+    }
     return base;
   };
 
@@ -329,6 +345,22 @@
               stored.resolutionScale,
           );
           if (profile) stored.profile = profile;
+        }
+        if (
+          stored?.profile === "High" &&
+          !("cameraResponse" in stored) &&
+          stored.reflectionQuality === "Medium" &&
+          Object.entries(R.GRAPHICS_PRESETS.High).every(
+            ([key, v]) =>
+              [
+                "cameraResponse",
+                "speedFov",
+                "adaptive",
+                "reflectionQuality",
+              ].includes(key) || stored[key] === v,
+          )
+        ) {
+          stored.reflectionQuality = "High";
         }
         settings = R.sanitizeSettings(stored);
         perfOverlay = parsed.perfOverlay === true;
@@ -396,10 +428,18 @@
     const profile = R.profiles[s.profile];
     const particle = table.particle[s.particleQuality];
     const env = table.env[s.envDetail];
-    const density = level >= 4 ? 0.55 : 1;
+    const realistic = profile.realistic === true;
+    const density =
+      (level >= 4 ? 0.55 : 1) *
+      (realistic && s.particleQuality === "High" ? profile.particleDensity : 1);
+    const interval =
+      realistic && s.reflectionQuality === "High"
+        ? profile.probeInterval
+        : table.reflection[s.reflectionQuality].interval;
     const post = level < 8;
     tuning = {
       profile,
+      realistic,
       level,
       settings: s,
       target: Math.min(s.fpsLimit || Infinity, profile.target),
@@ -410,15 +450,22 @@
       shadow: table.shadow[s.shadowQuality],
       texture: table.texture[s.textureQuality],
       reflection: table.reflection[s.reflectionQuality],
-      reflectionInterval:
-        table.reflection[s.reflectionQuality].interval * (level >= 5 ? 3 : 1),
+      reflectionInterval: interval * (level >= 5 ? 3 : 1),
       shadowStride: level >= 6 ? 3 : 1,
       particle: {
         ...particle,
         fxScale: particle.fxScale * density,
         rainCount: Math.floor(particle.rainCount * density),
       },
-      env,
+      env:
+        realistic && s.envDetail === "High"
+          ? {
+              ...env,
+              treeRatio: profile.sceneryDensity,
+              towerRatio: profile.sceneryDensity,
+              cameraRoll: 0.014,
+            }
+          : env,
       detail: level >= 9 ? 0.7 : 1,
       distance: table.distance[s.renderDistance],
       range: level >= 7 ? 0.8 : 1,

@@ -356,6 +356,7 @@
     lastFar = far;
     const near = t.profile.near * t.detail;
     const mid = t.profile.mid * t.detail;
+    let index = 0;
     for (const {
       items,
       source,
@@ -365,6 +366,7 @@
       levels,
       minLevel,
     } of batches) {
+      if (index++ >= coreBatchCount && !t.realistic) break;
       const count = density
         ? Math.ceil(items.length * t.env[density] * t.detail)
         : items.length;
@@ -375,6 +377,7 @@
         const limit = far + (density === "towerRatio" ? 30 : 10);
         const next =
           i < count &&
+          !(t.realistic && density && R.inPaddock(items[i][0])) &&
           d2 < limit * limit &&
           level <= minLevel + meshes.length - 1
             ? Math.max(minLevel, level) - minLevel
@@ -872,6 +875,22 @@
     offsetZ + (p.z - minZ) * mapScale,
   ];
 
+  const coreBatchCount = batches.length;
+  R.inPaddock = (p) => p.z < 0 && p.z > -152 && Math.abs(p.x) < 45;
+  R.setCircuitQuality = (t) => {
+    if (t.realistic && !R.circuit)
+      R.circuit = R.createCircuit(
+        batch,
+        cube,
+        road,
+        white,
+        red,
+        groundMat,
+        steel,
+        lampGlowMat,
+      );
+    R.circuit?.set(t.realistic);
+  };
   R.groups = groups;
   R.road = road;
   R.puddleMap = puddleMap;
