@@ -25,9 +25,16 @@
   };
   Object.values(groups).forEach((g) => scene.add(g));
 
-  let asphalt = grit([72, 74, 80], 44, true, 1024, false);
-  let grass = grit([78, 94, 48], 50, false, 1024, false);
-  let gravel = grit([104, 100, 92], 42, false, 512, false);
+  const initial = R.getActiveTuning().texture;
+  let asphalt = grit([72, 74, 80], 44, true, initial.size, false);
+  let grass = grit([78, 94, 48], 50, false, initial.size, false);
+  let gravel = grit(
+    [104, 100, 92],
+    42,
+    false,
+    Math.max(256, initial.size / 2),
+    false,
+  );
   function makePuddleMap(size) {
     return texture(
       size,
@@ -55,14 +62,22 @@
           g.addColorStop(1, "#5c5c5c00");
           ctx.fillStyle = g;
           ctx.beginPath();
-          ctx.ellipse(px, py, rx, ry, (Math.random() - 0.5) * 0.4, 0, Math.PI * 2);
+          ctx.ellipse(
+            px,
+            py,
+            rx,
+            ry,
+            (Math.random() - 0.5) * 0.4,
+            0,
+            Math.PI * 2,
+          );
           ctx.fill();
         }
       },
       false,
     );
   }
-  let puddleMap = makePuddleMap(1024);
+  let puddleMap = makePuddleMap(initial.size);
   grass.repeat.set(82, 82);
   gravel.repeat.set(1, 3);
 
@@ -106,6 +121,11 @@
     tex.needsUpdate = true;
   }
 
+  for (const tex of [asphalt, grass, gravel, puddleMap])
+    applyTexProps(tex, initial);
+  puddleMap.colorSpace = T.NoColorSpace;
+  if (initial.size <= 256) road.bumpMap = shoulderMat.bumpMap = null;
+
   function rebuildWorldTextures(tx) {
     const size = tx.size || 1024;
     const oldAsphalt = asphalt;
@@ -117,6 +137,7 @@
     grass = grit([78, 94, 48], 50, false, size, false);
     gravel = grit([104, 100, 92], 42, false, Math.max(256, size / 2), false);
     puddleMap = makePuddleMap(size);
+    puddleMap.colorSpace = T.NoColorSpace;
 
     grass.repeat.set(82, 82);
     gravel.repeat.set(1, 3);
@@ -148,7 +169,7 @@
   // Distant alpine mountain ring surrounding the circuit horizon
   function buildMountainRing() {
     const group = new T.Group();
-    const segs = 120;
+    const segs = 320;
     const innerR = 540;
     const outerR = 900;
     const positions = [];
@@ -167,7 +188,9 @@
         Math.sin(a * 5 + 0.4) * 32 +
         Math.sin(a * 11 + 1.7) * 20 +
         Math.cos(a * 19 + 0.9) * 11 +
-        Math.sin(a * 31) * 6;
+        Math.sin(a * 31) * 6 +
+        Math.cos(a * 72) * 5 +
+        Math.sin(a * 134) * 3;
       const h = Math.max(22, 68 + ridge);
       const rPeak = innerR + 120 + Math.sin(a * 7) * 35;
 
@@ -210,6 +233,13 @@
         flatShading: true,
       }),
     );
+    // Fade the ridge into the sky without flattening it to a solid fog color.
+    mesh.material.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <fog_fragment>",
+        "gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, .44 + .38*smoothstep(250.,1100.,vFogDepth));",
+      );
+    };
     mesh.receiveShadow = false;
     mesh.castShadow = false;
     group.add(mesh);
@@ -219,6 +249,7 @@
   const mountains = buildMountainRing();
 
   function strip(left, right, height, material, dash = 0) {
+    if (left > right) [left, right] = [right, left];
     const vertices = [];
     const uv = [];
     const indices = [];
@@ -263,23 +294,133 @@
     strip(s * 12.04 - 0.39, s * 12.04 + 0.39, 0.032, red, 4);
   }
 
-  function instances(geometry, material, items, parent = scene) {
-    if (!items.length) return null;
-    const mesh = new T.InstancedMesh(geometry, material, items.length);
-    const tmp = new T.Object3D();
-    items.forEach(([pos, w, h, d, angle = 0, color], i) => {
-      tmp.position.copy(pos);
-      tmp.rotation.y = angle;
-      tmp.scale.set(w, h, d);
-      tmp.updateMatrix();
-      mesh.setMatrixAt(i, tmp.matrix);
-      if (color) mesh.setColorAt(i, new T.Color(color));
+  // Keep matrices in immutable source buffers. Compact the visible ranges only
+  // when distance bands change. One draw per species and detail level.
+  const batches = [];
+  const temp = new T.Object3D();
+  function batch(items, parent, variants, density = null, minLevel = 0) {
+    const source = new Float32Array(items.length * 16);
+    const colors = new Float32Array(items.length * 3);
+    const color = new T.Color();
+    items.forEach(([pos, w, h, d, angle = 0, tint], i) => {
+      temp.position.copy(pos);
+      temp.rotation.y = angle;
+      temp.scale.set(w, h, d);
+      temp.updateMatrix();
+      temp.matrix.toArray(source, i * 16);
+      color.setHex(tint ?? 0xffffff).toArray(colors, i * 3);
     });
-    mesh.castShadow = mesh.receiveShadow = true;
-    mesh.userData.fullCount = items.length;
-    parent.add(mesh);
-    return mesh;
+    const meshes = variants.map(([geometry, material, shadows = false]) => {
+      const mesh = new T.InstancedMesh(geometry, material, items.length);
+      mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+      if (items[0][5])
+        mesh.instanceColor = new T.InstancedBufferAttribute(
+          new Float32Array(colors.length),
+          3,
+        );
+      mesh.castShadow = shadows;
+      mesh.receiveShadow = shadows && density !== "treeRatio";
+      mesh.count = 0;
+      parent.add(mesh);
+      return mesh;
+    });
+    batches.push({
+      items,
+      source,
+      colors,
+      meshes,
+      density,
+      minLevel,
+      levels: new Int8Array(items.length).fill(-1),
+    });
+    return meshes;
   }
+
+  R.detailLevel = (d2, last, near, mid) => {
+    const a = near * (last === 0 ? 1.1 : 1);
+    const b = mid * (last === 1 ? 1.1 : 1);
+    return d2 <= a * a ? 0 : d2 <= b * b ? 1 : 2;
+  };
+  const lastPos = new T.Vector3(Infinity, 0, 0);
+  let lastTuning, lastFar;
+  R.updateScenery = (pos, t) => {
+    const far = scene.fog.far;
+    if (
+      t === lastTuning &&
+      far === lastFar &&
+      pos.distanceToSquared(lastPos) < 16
+    )
+      return;
+    lastPos.copy(pos);
+    lastTuning = t;
+    lastFar = far;
+    const near = t.profile.near * t.detail;
+    const mid = t.profile.mid * t.detail;
+    for (const {
+      items,
+      source,
+      colors,
+      meshes,
+      density,
+      levels,
+      minLevel,
+    } of batches) {
+      const count = density
+        ? Math.ceil(items.length * t.env[density] * t.detail)
+        : items.length;
+      let dirty = false;
+      for (let i = 0; i < items.length; i++) {
+        const d2 = items[i][0].distanceToSquared(pos);
+        const level = R.detailLevel(d2, levels[i], near, mid);
+        const limit = far + (density === "towerRatio" ? 30 : 10);
+        const next =
+          i < count &&
+          d2 < limit * limit &&
+          level <= minLevel + meshes.length - 1
+            ? Math.max(minLevel, level) - minLevel
+            : -1;
+        if (levels[i] !== next) dirty = true;
+        levels[i] = next;
+      }
+      if (!dirty) continue;
+      for (const mesh of meshes) mesh.count = 0;
+      for (let i = 0; i < count; i++) {
+        const mesh = meshes[levels[i]];
+        if (!mesh) continue;
+        const j = mesh.count++;
+        const out = mesh.instanceMatrix.array;
+        for (let k = 0; k < 16; k++) out[j * 16 + k] = source[i * 16 + k];
+        if (mesh.instanceColor) {
+          for (let k = 0; k < 3; k++)
+            mesh.instanceColor.array[j * 3 + k] = colors[i * 3 + k];
+        }
+      }
+      for (const mesh of meshes) {
+        mesh.visible = mesh.count > 0;
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.boundingSphere = null;
+      }
+    }
+    const gateLevel = R.detailLevel(
+      gate.position.distanceToSquared(pos),
+      gate.level,
+      near,
+      mid,
+    );
+    gate.level = gateLevel;
+    gate.children.forEach((part, i) => {
+      part.visible =
+        gateLevel === 0 ||
+        i >= 5 ||
+        i === 0 ||
+        i === 2 ||
+        (gateLevel === 1 && i === 4);
+    });
+    lampGlowGroup.children.forEach((sp) => {
+      sp.visible = sp.position.distanceToSquared(pos) < near * near * 2;
+    });
+  };
 
   const cube = new T.BoxGeometry();
   const rails = [];
@@ -352,7 +493,8 @@
         ]);
       }
       posts.push([a.clone().setY(0.43), 0.15, 0.86, 0.15, yaw]);
-      if (i % 2 === 0) edges.push([a.clone().setY(0.94), 0.15, 0.13, 0.25, yaw]);
+      if (i % 2 === 0)
+        edges.push([a.clone().setY(0.94), 0.15, 0.13, 0.25, yaw]);
       if (i % 8 === 0) {
         const p = at(d, s * 14.1).p;
         const arm = at(d, s * 13.1).p;
@@ -405,10 +547,19 @@
     }
   }
 
-  instances(cube, steel, rails);
-  instances(cube, steel, posts);
-  instances(cube, lamp, lights);
-  instances(cube, lamp, edges);
+  const panel = new T.PlaneGeometry().rotateY(Math.PI / 2);
+  const distantSteel = new T.MeshLambertMaterial({
+    color: 0x9aabbc,
+    side: T.DoubleSide,
+  });
+  const simple = [panel, distantSteel];
+  batch(rails, scene, [[cube, steel, true], simple, simple]);
+  batch(posts, scene, [[cube, steel, true], simple]);
+  batch(lights, scene, [
+    [cube, lamp],
+    [cube, lamp],
+  ]);
+  batch(edges, scene, [[cube, lamp]]);
 
   // Soft additive halo billboards under each trackside lamp for night/sunset mood
   const lampGlowGroup = new T.Group();
@@ -432,26 +583,49 @@
   }
   scene.add(lampGlowGroup);
 
-  const treeMeshes = [];
+  function foliage(planes) {
+    const vertices = [],
+      uv = [],
+      indices = [];
+    for (let i = 0; i < planes; i++) {
+      const angle = (i * Math.PI) / planes;
+      const x = Math.cos(angle) * 0.56,
+        z = Math.sin(angle) * 0.56;
+      vertices.push(-x, -0.1, -z, x, -0.1, z, x, 1.02, z, -x, 1.02, -z);
+      uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+      const n = i * 4;
+      indices.push(n, n + 1, n + 2, n, n + 2, n + 3);
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
+    geo.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+  const grove = foliage(3),
+    distantGrove = foliage(2);
   if (Array.isArray(window.TREES)) {
     const texLoader = new T.TextureLoader();
     window.TREES.forEach((def, idx) => {
       // Order front row first, then mid, then deep so graphics density scaling
       // cleanly trims distant trees instead of leaving gaps beside the road.
-      const items = [
-        ...treeFront[idx],
-        ...treeMid[idx],
-        ...treeDeep[idx],
-      ];
+      const items = [...treeFront[idx], ...treeMid[idx], ...treeDeep[idx]];
       if (!items.length) return;
       const geo = new T.BufferGeometry();
       const posBuf = R.decodeB64Bytes(def.pos).buffer;
       const uvBuf = R.decodeB64Bytes(def.uv).buffer;
       const nrmBuf = R.decodeB64Bytes(def.nrm).buffer;
       const idxBuf = R.decodeB64Bytes(def.idx).buffer;
-      geo.setAttribute("position", new T.BufferAttribute(new Float32Array(posBuf), 3));
+      geo.setAttribute(
+        "position",
+        new T.BufferAttribute(new Float32Array(posBuf), 3),
+      );
       geo.setAttribute("uv", new T.BufferAttribute(new Float32Array(uvBuf), 2));
-      geo.setAttribute("normal", new T.BufferAttribute(new Float32Array(nrmBuf), 3));
+      geo.setAttribute(
+        "normal",
+        new T.BufferAttribute(new Float32Array(nrmBuf), 3),
+      );
       geo.setIndex(
         new T.BufferAttribute(
           def.u32 ? new Uint32Array(idxBuf) : new Uint16Array(idxBuf),
@@ -470,16 +644,28 @@
         roughness: 0.86,
         metalness: 0.0,
       });
-      const mesh = instances(geo, treeMat, items, groups.Ped);
-      if (mesh) {
-        mesh.receiveShadow = false;
-        mesh.customDepthMaterial = new T.MeshDepthMaterial({
-          depthPacking: T.RGBADepthPacking,
-          map: tex,
-          alphaTest: 0.42,
-        });
-        treeMeshes.push(mesh);
-      }
+      const lodTex = texLoader.load(window.TREE_VIEWS[idx]);
+      lodTex.colorSpace = T.SRGBColorSpace;
+      const foliageMat = new T.MeshLambertMaterial({
+        map: lodTex,
+        side: T.DoubleSide,
+        alphaTest: 0.16,
+      });
+      const [mesh] = batch(
+        items,
+        groups.Ped,
+        [
+          [geo, treeMat, true],
+          [grove, foliageMat],
+          [distantGrove, foliageMat],
+        ],
+        "treeRatio",
+      );
+      mesh.customDepthMaterial = new T.MeshDepthMaterial({
+        depthPacking: T.RGBADepthPacking,
+        map: tex,
+        alphaTest: 0.42,
+      });
     });
   }
 
@@ -491,7 +677,29 @@
     roughness: 0.18,
     envMapIntensity: 2.1,
   });
-  const towerMesh = instances(cube, towerMat, towers, groups.Buildings);
+  const facade = new T.MeshLambertMaterial({
+    map: windows,
+    side: T.DoubleSide,
+  });
+  batch(
+    towers,
+    groups.Buildings,
+    [
+      [cube, towerMat, true],
+      [cube, facade],
+      [panel, facade],
+    ],
+    "towerRatio",
+  );
+  // Extra rooftop trim only in the nearest band.
+  const trim = towers.map(([pos, w, , d, yaw]) => [
+    pos.clone().setY(pos.y * 2),
+    w + 0.5,
+    0.45,
+    d + 0.5,
+    yaw,
+  ]);
+  batch(trim, groups.Buildings, [[cube, steel]], "towerRatio");
 
   // Start / finish truss gantry
   const gate = new T.Group();
@@ -546,6 +754,7 @@
   ).castShadow = false;
 
   // Animals alongside the circuit
+  const animalMats = [];
   function animal(k) {
     const g = new T.Group();
     const [c, s] = [
@@ -553,8 +762,12 @@
       [0x9a6232, 1],
       [0x77777f, 2],
     ][k];
-    const m = mat(c, { metalness: 0, roughness: 0.9 });
-    const bx = (w, h, d, x, y, z) => add(new T.BoxGeometry(w, h, d), m, x, y, z, g);
+    const m = (animalMats[k] ||= mat(c, { metalness: 0, roughness: 0.9 }));
+    const bx = (w, h, d, x, y, z) => {
+      const part = add(cube, m, x, y, z, g);
+      part.scale.set(w, h, d);
+      return part;
+    };
     bx(1, 0.9, 1.8, 0, 1.3, 0);
     for (const x of [-0.35, 0.35]) {
       for (const z of [-0.65, 0.65]) bx(0.22, 0.9, 0.22, x, 0.45, z);
@@ -603,15 +816,15 @@
     clearcoat: 1.0,
     envMapIntensity: 1.8,
   });
+  const cap = new T.CylinderGeometry(0.22, 0.22, 0.2, 10);
   const cans = Array.from({ length: R.CONSTANTS.NITRO_COUNT }, () => {
     const m = add(bg, blue, 0, 0.4, 0);
-    add(new T.CylinderGeometry(0.22, 0.22, 0.2), lamp, 0, 1.7, 0, m);
+    add(cap, lamp, 0, 1.7, 0, m);
     m.visible = false;
     return { m, d: 0, x: 0, lap: -1, shownLap: -1 };
   });
 
-  // Scalable rain lines (max 2400 streaks; drawRange controls density live)
-  const MAX_RAIN = 2400;
+  const MAX_RAIN = R.GRAPHICS_TABLES.particle.Ultra.rainCount;
   const rainPoints = new Float32Array(6 * MAX_RAIN);
   for (let i = 0; i < rainPoints.length; i += 6) {
     const x = Math.random() * 58 - 29;
@@ -626,7 +839,8 @@
     new T.LineBasicMaterial({
       color: 0xdeeaff,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.38,
+      depthWrite: false,
     }),
   );
   scene.add(rain);
@@ -662,10 +876,8 @@
   R.road = road;
   R.puddleMap = puddleMap;
   R.towerMat = towerMat;
-  R.towerMesh = towerMesh;
   R.lamp = lamp;
   R.lampGlows = lampGlowGroup;
-  R.treeMeshes = treeMeshes;
   R.mountains = mountains;
   R.zoo = zoo;
   R.cans = cans;

@@ -2,7 +2,12 @@
 
 const byId = (id) => document.getElementById(id);
 const limitInput = (v, low, high) => Math.max(low, Math.min(high, v));
-const angleDelta = (a, b) => Math.atan2(Math.sin(((a - b) * Math.PI) / 180), Math.cos(((a - b) * Math.PI) / 180)) * (180 / Math.PI);
+const angleDelta = (a, b) =>
+  Math.atan2(
+    Math.sin(((a - b) * Math.PI) / 180),
+    Math.cos(((a - b) * Math.PI) / 180),
+  ) *
+  (180 / Math.PI);
 const prefix = "raftaar-racer-pilot-v1-";
 let peerLibrary;
 
@@ -44,18 +49,81 @@ let eventStream = null;
 let streamHealthy = true;
 let joining = false;
 
-function readPhone() {
-  return performance.now() - lastInput < 420 ? remoteInput : {};
+const neutral = Object.freeze({ steer: 0, brake: false, boost: false });
+let hostChannel,
+  lastPause,
+  latency = null,
+  echo,
+  telemetryBusy = false;
+function phoneStatus() {
+  const connected = performance.now() - lastInput < 1000;
+  return { connected, latency: connected ? latency : null };
 }
-
+function disconnectPhone() {
+  lastInput = -Infinity;
+  remoteInput = neutral;
+  latency = null;
+  const game = window.Raftaar;
+  const state = game?.state;
+  if (state?.page === "race" && state.phoneRace) {
+    state.phoneRace = false;
+    state.steer = 0;
+    if (!state.paused) game.togglePause();
+    byId("disconnect").hidden = false;
+  }
+}
+function readPhone() {
+  const age = performance.now() - lastInput;
+  if (age >= 1000 && window.Raftaar?.state.phoneRace) disconnectPhone();
+  return age < 350 ? remoteInput : neutral;
+}
 function receive(data) {
   if (!Number.isFinite(data?.steer)) return;
+  const game = window.Raftaar;
+  const state = game?.state;
   remoteInput = {
     steer: limitInput(data.steer, -1, 1),
     boost: data.boost === true,
     brake: data.brake === true,
   };
   lastInput = performance.now();
+  echo = data.sent;
+  latency = Number.isFinite(data.rtt) ? data.rtt : null;
+  if (state?.page === "race") {
+    if (remoteInput.steer || remoteInput.brake || remoteInput.boost)
+      state.phoneRace = true;
+    if (data.pause && data.pause !== lastPause && !document.hidden)
+      game.togglePause();
+    if (!byId("disconnect").hidden) byId("disconnect").hidden = true;
+  }
+  lastPause = data.pause;
+}
+
+// Telemetry is expendable. Never queue a second update behind a busy relay.
+async function telemetry() {
+  const state = window.Raftaar?.state;
+  if (!state || !phoneStatus().connected || telemetryBusy) return;
+  const data = {
+    speed: Math.round((state.me?.s || 0) * 3.6),
+    nitro: Math.floor(state.me?.nitro || 0),
+    paused: state.paused,
+    racing: state.page === "race",
+    echo,
+  };
+  if (hostChannel?.open) {
+    if (!hostChannel.bufferSize) hostChannel.send(data);
+  } else if (localPair) {
+    telemetryBusy = true;
+    try {
+      await fetch("/telemetry?token=" + encodeURIComponent(localPair.token), {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    } catch {
+    } finally {
+      telemetryBusy = false;
+    }
+  }
 }
 
 function closeLocalStream() {
@@ -103,7 +171,9 @@ async function pairPhone() {
         code = localPair.pin;
         link = localPair.link;
         streamHealthy = true;
-        eventStream = new EventSource("/events?token=" + encodeURIComponent(localPair.token));
+        eventStream = new EventSource(
+          "/events?token=" + encodeURIComponent(localPair.token),
+        );
         eventStream.onopen = () => {
           streamHealthy = true;
         };
@@ -115,6 +185,7 @@ async function pairPhone() {
         };
         eventStream.onerror = () => {
           streamHealthy = false;
+          disconnectPhone();
           status.textContent = "Reconnecting to your computer…";
           byId("retry").hidden = false;
         };
@@ -154,14 +225,20 @@ async function pairPhone() {
         }
       }
       if (!hostPeer) throw Error("Unable to reserve a code.");
-      let channel;
       hostPeer.on("connection", (c) => {
         c.on("open", () => {
-          channel?.close();
-          channel = c;
+          const previous = hostChannel;
+          hostChannel = c;
+          previous?.close();
         });
         c.on("data", (data) => {
-          if (channel === c) receive(data);
+          if (hostChannel === c) receive(data);
+        });
+        c.on("close", () => {
+          if (hostChannel === c) {
+            hostChannel = null;
+            disconnectPhone();
+          }
         });
       });
       hostPeer.on("disconnected", () => {
@@ -195,7 +272,9 @@ async function pairPhone() {
     };
     update();
     clearInterval(window.pairTimer);
-    window.pairTimer = setInterval(update, 400);
+    window.pairTimer = setInterval(update, 500);
+    clearInterval(window.telemetryTimer);
+    window.telemetryTimer = setInterval(telemetry, 200);
   } catch (e) {
     status.textContent = e.message;
     hint.textContent = "You can still race with the keyboard.";
@@ -217,7 +296,27 @@ function controller() {
   let boost = false;
   let zero = null;
   let sample;
-  let posting = false;
+  let posting = false,
+    queued = false;
+  let pause = 0,
+    rtt = null,
+    previous = "",
+    sentAt = -Infinity;
+  let reconnect, timeout;
+  const toggle = byId("phone-pause");
+  toggle.onclick = () => {
+    pause = Date.now();
+    send();
+  };
+  function display(data) {
+    const status = data.racing
+      ? data.speed + " km/h · " + data.nitro + "/5 boost"
+      : "Connected";
+    if (message.textContent !== status) message.textContent = status;
+    toggle.disabled = !data.racing;
+    const label = data.paused ? "Resume" : "Pause";
+    if (toggle.textContent !== label) toggle.textContent = label;
+  }
   let tiltListening = false;
   let sensorTimeout = null;
 
@@ -240,6 +339,9 @@ function controller() {
       prompt("Enter the 4-digit pairing code.");
       return;
     }
+    clearTimeout(reconnect);
+    clearTimeout(timeout);
+    pause = 0;
     message.textContent = "Connecting…";
     form.hidden = true;
     if (local) {
@@ -249,10 +351,11 @@ function controller() {
     }
     try {
       const Peer = await loadPeer();
+      channel = null;
       peer?.destroy();
       const attempt = new Peer();
       peer = attempt;
-      const timeout = setTimeout(() => {
+      timeout = setTimeout(() => {
         if (peer === attempt && !channel?.open) {
           attempt.destroy();
           prompt("Check the code and try again.");
@@ -265,8 +368,17 @@ function controller() {
           clearTimeout(timeout);
           message.textContent = "Connected";
         });
+        c.on("data", (data) => {
+          if (channel !== c) return;
+          if (Number.isFinite(data?.echo))
+            rtt = Math.max(0, performance.now() - data.echo);
+          display(data);
+        });
         c.on("close", () => {
-          if (channel === c) prompt("Disconnected. Pair again.");
+          if (channel !== c) return;
+          release();
+          prompt("Disconnected. Reconnecting…");
+          reconnect = setTimeout(connect, 1200);
         });
       });
       attempt.on("error", () => {
@@ -282,7 +394,7 @@ function controller() {
     connect();
   };
 
-  async function send() {
+  async function send(force = true) {
     const right = keys.has("right");
     const left = keys.has("left");
     const data = {
@@ -290,12 +402,27 @@ function controller() {
       boost: keys.has("boost") || boost,
       brake: keys.has("brake"),
     };
+    const now = performance.now();
+    const key = [
+      Math.round(data.steer * 100),
+      data.boost,
+      data.brake,
+      pause,
+    ].join("/");
+    if (!force && key === previous && now - sentAt < 180) return;
+    if (posting) {
+      queued = true;
+      return;
+    }
+    previous = key;
+    sentAt = now;
+    Object.assign(data, { sent: now, rtt, pause });
     if (channel?.open) channel.send(data);
-    if (!localCode || posting) return;
+    if (!localCode) return;
     posting = true;
     const ctrl =
       typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 1500) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 550) : null;
     try {
       const response = await fetch(
         "/control?pin=" + encodeURIComponent(localCode),
@@ -310,13 +437,19 @@ function controller() {
         localCode = null;
         prompt("Check the code on the race screen.");
       } else {
-        message.textContent = "Connected";
+        rtt = performance.now() - now;
+        display(await response.json());
       }
     } catch {
+      release();
       message.textContent = "Reconnecting…";
     } finally {
       if (timer) clearTimeout(timer);
       posting = false;
+      if (queued) {
+        queued = false;
+        send();
+      }
     }
   }
 
@@ -332,7 +465,7 @@ function controller() {
       b.onpointerup =
       b.onpointercancel =
         () => {
-          keys.delete(b.dataset.key);
+          if (!keys.delete(b.dataset.key)) return;
           b.classList.remove("held");
           send();
         };
@@ -406,17 +539,28 @@ function controller() {
     }
   };
 
-  document.onvisibilitychange = () => {
+  function release() {
+    document
+      .querySelectorAll(".held")
+      .forEach((b) => b.classList.remove("held"));
     keys.clear();
     tilt = 0;
     boost = false;
     zero = null;
+    pause = 0;
+  }
+  document.onvisibilitychange = () => {
+    release();
     send();
   };
+  addEventListener("pagehide", () => {
+    release();
+    send();
+  });
 
   setInterval(() => {
-    if (!document.hidden) send();
-  }, 40);
+    if (!document.hidden) send(false);
+  }, 25);
 
   pin.value = params.get("pin") || "";
   if (pin.value) connect();
@@ -440,7 +584,8 @@ function controller() {
       fsBtn.onclick = () => {
         try {
           if (getFs()) {
-            const exit = document.exitFullscreen || document.webkitExitFullscreen;
+            const exit =
+              document.exitFullscreen || document.webkitExitFullscreen;
             const res = exit?.call(document);
             if (res?.catch) res.catch(() => {});
           } else {
@@ -461,6 +606,9 @@ if (byId("join")) {
   controller();
 } else if (byId("retry")) {
   byId("retry").onclick = () => {
+    clearInterval(window.pairTimer);
+    clearInterval(window.telemetryTimer);
+    disconnectPhone();
     hostPeer?.destroy();
     hostPeer = null;
     closeLocalStream();

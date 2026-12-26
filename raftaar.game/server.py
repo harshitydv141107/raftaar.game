@@ -32,14 +32,18 @@ DESKTOP = {
     'assets/cover.jpg',
     'assets/alpine.js',
     'assets/trees.js',
+    'assets/previews/trees.js',
     'js/game/config.js',
     'js/game/graphics.js',
+    'js/game/performance.js',
     'js/game/world.js',
     'js/game/assets.js',
     'js/game/effects.js',
     'js/game/hud.js',
     'js/game/main.js',
-} | {f'assets/cars/c{i}.js' for i in range(5)}
+} | {f'assets/cars/c{i}.js' for i in range(5)} | {
+    f'assets/previews/car{i}.png' for i in range(5)
+}
 
 MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -58,6 +62,7 @@ LOOPBACK_ADDRS = {'127.0.0.1', '::1', '::ffff:127.0.0.1'}
 updates = Condition()
 version = 0
 controls = b'{}'
+telemetry = b'{}'
 link = ''
 
 
@@ -216,8 +221,28 @@ class RaceServer(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        global controls, version
+        global controls, version, telemetry
         url = urlsplit(self.path)
+        if url.path == '/telemetry':
+            token = parse_qs(url.query).get('token', [''])[0]
+            if self.client_address[0] not in LOOPBACK_ADDRS or token != TOKEN:
+                self.send_error(403)
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 256:
+                    raise ValueError
+                data = json.loads(self.rfile.read(length))
+                telemetry = json.dumps({
+                    'racing': data.get('racing') is True,
+                    'paused': data.get('paused') is True,
+                    'speed': int(data['speed']),
+                    'nitro': int(data['nitro']),
+                }).encode('utf-8')
+                self.respond(b'ok')
+            except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
+                self.send_error(400)
+            return
         pin = parse_qs(url.query).get('pin', [''])[0]
         if url.path != '/control' or not secrets.compare_digest(pin, PIN):
             self.send_error(403)
@@ -232,6 +257,8 @@ class RaceServer(BaseHTTPRequestHandler):
                 raise ValueError('Non-finite steer value')
             payload = json.dumps({
                 'steer': max(-1.0, min(1.0, steer)),
+                'pause': int(data.get('pause') or 0),
+                'rtt': data.get('rtt') if isinstance(data.get('rtt'), (float, int)) and 0 <= data['rtt'] <= 60000 else None,
                 'boost': data.get('boost') is True,
                 'brake': data.get('brake') is True,
             }).encode('utf-8')
@@ -239,8 +266,8 @@ class RaceServer(BaseHTTPRequestHandler):
                 controls = payload
                 version += 1
                 updates.notify_all()
-            self.respond(b'ok')
-        except (ValueError, KeyError, TypeError):
+            self.respond(telemetry, 'application/json')
+        except (ValueError, KeyError, TypeError, OverflowError):
             self.send_error(400)
         except OSError:
             return

@@ -46,16 +46,7 @@
 
   // [skyTint, fogColor, sunColor, sunPower, hemiIntensity, envIntensity, fogFar, cssGradient]
   R.WEATHER_MODES = {
-    Day: [
-      0xffffff,
-      0xbcd2e2,
-      0xfff3d8,
-      3.5,
-      1.72,
-      1.6,
-      460,
-      "#3994d4,#e8edec",
-    ],
+    Day: [0xffffff, 0xbcd2e2, 0xfff3d8, 3.5, 1.72, 1.6, 460, "#3994d4,#e8edec"],
     Sunset: [
       0xffb57e,
       0xd19b82,
@@ -76,6 +67,16 @@
       270,
       "#101b39,#53769c",
     ],
+    Fog: [
+      0xb2c1cd,
+      0xb5c5cf,
+      0xffefdf,
+      1.45,
+      1.75,
+      1.1,
+      118,
+      "#687f90,#d4e1e8",
+    ],
     Thunderstorm: [
       0x858c95,
       0x778893,
@@ -88,102 +89,91 @@
     ],
   };
 
-  R.GRAPHICS_PRESET_META = {
+  // Profile data is separate from player overrides and transient race tuning.
+  R.profiles = {
     Low: {
-      label: "LOW",
-      subtitle: "Maximum Performance",
-      description:
-        "~60% resolution, no shadows or real-time reflections, reduced foliage and particles for integrated GPUs.",
-      impact: "Low GPU",
-      impactLevel: 1,
+      label: "Performance",
+      dpr: 1,
+      pixels: 1300000,
+      target: 60,
+      near: 26,
+      mid: 70,
+      exposure: 1.02,
+      glow: 0.15,
+      threshold: 1,
+      grade: 0,
     },
     Medium: {
-      label: "MEDIUM",
-      subtitle: "Balanced Experience",
-      description:
-        "~80% resolution, basic shadows, simple reflections, FXAA, subtle bloom, and balanced world detail.",
-      impact: "Moderate GPU",
-      impactLevel: 2,
+      label: "Balanced",
+      dpr: 1.25,
+      pixels: 2100000,
+      target: 50,
+      near: 42,
+      mid: 115,
+      exposure: 1.06,
+      glow: 0.18,
+      threshold: 1.12,
+      grade: 0,
     },
     High: {
-      label: "HIGH",
-      subtitle: "Enhanced Visual Quality",
-      description:
-        "Full native resolution, crisp soft shadows, live reflections, bloom, rich weather, and high detail.",
-      impact: "High GPU",
-      impactLevel: 3,
+      label: "Realistic",
+      dpr: 1.5,
+      pixels: 3700000,
+      target: 60,
+      near: 64,
+      mid: 170,
+      exposure: 1.1,
+      glow: 0.26,
+      threshold: 1.05,
+      grade: 0.46,
     },
     Ultra: {
-      label: "ULTRA",
-      subtitle: "Maximum Visual Quality",
-      description:
-        "120% supersampling, 4K soft shadows, 512px live reflections, MSAA, bloom, motion blur, and full FX.",
-      impact: "Very High GPU",
-      impactLevel: 4,
+      label: "Cinematic",
+      dpr: 1.75,
+      pixels: 5200000,
+      target: 60,
+      near: 90,
+      mid: 230,
+      exposure: 1.12,
+      glow: 0.32,
+      threshold: 1.05,
+      grade: 0.82,
     },
   };
 
+  function preset(
+    profile,
+    resolutionScale,
+    fpsLimit,
+    reflectionQuality,
+    antiAliasing,
+  ) {
+    const low = profile === "Low";
+    return {
+      profile,
+      resolutionScale,
+      fpsLimit,
+      reflectionQuality,
+      antiAliasing,
+      shadowQuality: low ? "Off" : profile,
+      textureQuality: profile,
+      particleQuality: profile,
+      envDetail: profile,
+      renderDistance: profile,
+      weatherEffects: true,
+      cameraShake: !low,
+      bloom: !low,
+      motionBlur: profile === "Ultra",
+      ao: profile === "Ultra",
+      adaptive: true,
+    };
+  }
+
   R.GRAPHICS_PRESETS = {
-    Low: {
-      resolutionScale: 60,
-      fpsLimit: 60,
-      shadowQuality: "Off",
-      textureQuality: "Low",
-      reflectionQuality: "Off",
-      antiAliasing: "Off",
-      bloom: false,
-      motionBlur: false,
-      particleQuality: "Low",
-      envDetail: "Low",
-      weatherEffects: false,
-      renderDistance: "Low",
-      cameraShake: false,
-    },
-    Medium: {
-      resolutionScale: 80,
-      fpsLimit: 60,
-      shadowQuality: "Medium",
-      textureQuality: "Medium",
-      reflectionQuality: "Low",
-      antiAliasing: "FXAA",
-      bloom: true,
-      motionBlur: false,
-      particleQuality: "Medium",
-      envDetail: "Medium",
-      weatherEffects: true,
-      renderDistance: "Medium",
-      cameraShake: true,
-    },
-    High: {
-      resolutionScale: 100,
-      fpsLimit: 0,
-      shadowQuality: "High",
-      textureQuality: "High",
-      reflectionQuality: "Medium",
-      antiAliasing: "FXAA",
-      bloom: true,
-      motionBlur: false,
-      particleQuality: "High",
-      envDetail: "High",
-      weatherEffects: true,
-      renderDistance: "High",
-      cameraShake: true,
-    },
-    Ultra: {
-      resolutionScale: 120,
-      fpsLimit: 0,
-      shadowQuality: "Ultra",
-      textureQuality: "High",
-      reflectionQuality: "High",
-      antiAliasing: "MSAA",
-      bloom: true,
-      motionBlur: true,
-      particleQuality: "High",
-      envDetail: "High",
-      weatherEffects: true,
-      renderDistance: "High",
-      cameraShake: true,
-    },
+    Low: preset("Low", 60, 60, "Off", "Off"),
+    Medium: preset("Medium", 80, 60, "Low", "FXAA"),
+    High: preset("High", 100, 0, "Medium", "FXAA"),
+    Ultra: preset("Ultra", 120, 0, "High", "MSAA"),
   };
 
   R.GRAPHICS_TABLES = {
@@ -198,17 +188,19 @@
       Low: { size: 256, anisotropy: 1, mipmaps: false },
       Medium: { size: 512, anisotropy: 4, mipmaps: true },
       High: { size: 1024, anisotropy: 8, mipmaps: true },
+      Ultra: { size: 2048, anisotropy: 16, mipmaps: true },
     },
     reflection: {
       Off: { mode: "none", cubeSize: 0, interval: 0, envScale: 0.25 },
       Low: { mode: "sky", cubeSize: 0, interval: 0, envScale: 0.85 },
       Medium: { mode: "live", cubeSize: 128, interval: 1100, envScale: 1.04 },
-      High: { mode: "live", cubeSize: 256, interval: 420, envScale: 1.22 },
+      High: { mode: "live", cubeSize: 256, interval: 650, envScale: 1.22 },
     },
     particle: {
       Low: { fxScale: 0.2, dust: false, rainCount: 380 },
       Medium: { fxScale: 0.6, dust: true, rainCount: 1000 },
-      High: { fxScale: 1.2, dust: true, rainCount: 2400 },
+      High: { fxScale: 1.2, dust: true, rainCount: 2200 },
+      Ultra: { fxScale: 1.65, dust: true, rainCount: 4200 },
     },
     env: {
       Low: {
@@ -230,23 +222,33 @@
         cameraRoll: 0.018,
       },
       High: {
-        treeRatio: 1.0,
-        towerRatio: 1.0,
+        treeRatio: 0.88,
+        towerRatio: 0.9,
         mountains: true,
         lampGlows: true,
         animalDist: 155,
         headlights: true,
         cameraRoll: 0.028,
       },
+      Ultra: {
+        treeRatio: 1,
+        towerRatio: 1,
+        mountains: true,
+        lampGlows: true,
+        animalDist: 185,
+        headlights: true,
+        cameraRoll: 0.03,
+      },
     },
     distance: {
       Low: { camFar: 420, fogScale: 0.6 },
       Medium: { camFar: 880, fogScale: 0.9 },
-      High: { camFar: 1600, fogScale: 1.26 },
+      High: { camFar: 1250, fogScale: 1.16 },
+      Ultra: { camFar: 1600, fogScale: 1.4 },
     },
   };
 
-  R.DEFAULT_GRAPHICS_PRESET = "High";
+  R.DEFAULT_GRAPHICS_PRESET = "Medium";
   R.GRAPHICS_STORAGE_KEY = "raftaar.graphics.v2";
 
   R.cloneSettings = (s) => ({ ...s });
@@ -255,7 +257,7 @@
     for (const [name, preset] of Object.entries(R.GRAPHICS_PRESETS)) {
       let match = true;
       for (const k of Object.keys(preset)) {
-        if (settings[k] !== preset[k]) {
+        if (k !== "adaptive" && settings[k] !== preset[k]) {
           match = false;
           break;
         }
@@ -268,11 +270,18 @@
   R.sanitizeSettings = (raw) => {
     const base = R.cloneSettings(R.GRAPHICS_PRESETS[R.DEFAULT_GRAPHICS_PRESET]);
     if (!raw || typeof raw !== "object") return base;
-    const scale = Number(raw.resolutionScale);
-    if (Number.isFinite(scale)) {
-      base.resolutionScale = Math.round(Math.max(50, Math.min(150, scale)) / 5) * 5;
+    if (
+      typeof raw.profile === "string" &&
+      Object.hasOwn(R.profiles, raw.profile)
+    ) {
+      Object.assign(base, R.GRAPHICS_PRESETS[raw.profile]);
     }
-    if ([0, 30, 60, 120].includes(Number(raw.fpsLimit))) {
+    const scale = raw.resolutionScale;
+    if (Number.isFinite(scale)) {
+      base.resolutionScale =
+        Math.round(Math.max(50, Math.min(150, scale)) / 5) * 5;
+    }
+    if ([0, 30, 60, 90, 120, 144].includes(raw.fpsLimit)) {
       base.fpsLimit = Number(raw.fpsLimit);
     }
     for (const [key, table] of [
@@ -283,31 +292,51 @@
       ["envDetail", R.GRAPHICS_TABLES.env],
       ["renderDistance", R.GRAPHICS_TABLES.distance],
     ]) {
-      if (raw[key] && table[raw[key]]) base[key] = raw[key];
+      if (typeof raw[key] === "string" && Object.hasOwn(table, raw[key]))
+        base[key] = raw[key];
     }
     if (["Off", "FXAA", "MSAA"].includes(raw.antiAliasing)) {
       base.antiAliasing = raw.antiAliasing;
     }
-    for (const boolKey of ["bloom", "motionBlur", "weatherEffects", "cameraShake"]) {
+    for (const boolKey of [
+      "bloom",
+      "motionBlur",
+      "weatherEffects",
+      "cameraShake",
+      "adaptive",
+      "ao",
+    ]) {
       if (typeof raw[boolKey] === "boolean") base[boolKey] = raw[boolKey];
     }
     return base;
   };
 
   function loadStoredGraphics() {
-    let settings = R.cloneSettings(R.GRAPHICS_PRESETS[R.DEFAULT_GRAPHICS_PRESET]);
+    let settings = R.cloneSettings(
+      R.GRAPHICS_PRESETS[R.DEFAULT_GRAPHICS_PRESET],
+    );
     let perfOverlay = false;
     try {
       const v2 = localStorage.getItem(R.GRAPHICS_STORAGE_KEY);
       if (v2) {
         const parsed = JSON.parse(v2);
-        settings = R.sanitizeSettings(parsed.settings);
+        const stored = parsed?.settings;
+        if (stored && !stored.profile) {
+          // Migrate the old four presets without discarding customized values.
+          const profile = Object.keys(R.profiles).find(
+            (name) =>
+              R.GRAPHICS_PRESETS[name].resolutionScale ===
+              stored.resolutionScale,
+          );
+          if (profile) stored.profile = profile;
+        }
+        settings = R.sanitizeSettings(stored);
         perfOverlay = parsed.perfOverlay === true;
       } else {
         const legacy = localStorage.getItem("raftaar.graphics");
         if (legacy === "Normal") {
           settings = R.cloneSettings(R.GRAPHICS_PRESETS.Medium);
-        } else if (legacy && R.GRAPHICS_PRESETS[legacy]) {
+        } else if (legacy && Object.hasOwn(R.profiles, legacy)) {
           settings = R.cloneSettings(R.GRAPHICS_PRESETS[legacy]);
         }
       }
@@ -328,7 +357,10 @@
           perfOverlay: perfOverlay === true,
         }),
       );
-    } catch {}
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const initialGfx = loadStoredGraphics();
@@ -357,23 +389,47 @@
     benchmarking: false,
   };
 
-  R.getActiveTuning = () => {
-    const s = R.state.graphicsSettings;
-    const isUltra = R.state.graphicsPreset === "Ultra";
-    return {
+  let tuning;
+  R.getActiveTuning = () => tuning;
+  R.setTuning = (s, level = 0) => {
+    const table = R.GRAPHICS_TABLES;
+    const profile = R.profiles[s.profile];
+    const particle = table.particle[s.particleQuality];
+    const env = table.env[s.envDetail];
+    const density = level >= 4 ? 0.55 : 1;
+    const post = level < 8;
+    tuning = {
+      profile,
+      level,
       settings: s,
-      preset: R.state.graphicsPreset,
-      shadow: R.GRAPHICS_TABLES.shadow[s.shadowQuality],
-      texture: R.GRAPHICS_TABLES.texture[s.textureQuality],
-      reflection: R.GRAPHICS_TABLES.reflection[s.reflectionQuality],
-      particle: R.GRAPHICS_TABLES.particle[s.particleQuality],
-      env: R.GRAPHICS_TABLES.env[s.envDetail],
-      distance: R.GRAPHICS_TABLES.distance[s.renderDistance],
-      bloomStrength: !s.bloom ? 0 : isUltra ? 0.52 : R.state.graphicsPreset === "Medium" ? 0.22 : 0.36,
-      bloomThreshold: isUltra ? 0.8 : R.state.graphicsPreset === "Medium" ? 1.02 : 0.9,
-      cubeSizeOverride: isUltra && s.reflectionQuality === "High" ? 512 : 0,
+      target: Math.min(s.fpsLimit || Infinity, profile.target),
+      scale: Math.max(
+        0.5,
+        (s.resolutionScale / 100) * (1 - Math.min(level, 3) * 0.08),
+      ),
+      shadow: table.shadow[s.shadowQuality],
+      texture: table.texture[s.textureQuality],
+      reflection: table.reflection[s.reflectionQuality],
+      reflectionInterval:
+        table.reflection[s.reflectionQuality].interval * (level >= 5 ? 3 : 1),
+      shadowStride: level >= 6 ? 3 : 1,
+      particle: {
+        ...particle,
+        fxScale: particle.fxScale * density,
+        rainCount: Math.floor(particle.rainCount * density),
+      },
+      env,
+      detail: level >= 9 ? 0.7 : 1,
+      distance: table.distance[s.renderDistance],
+      range: level >= 7 ? 0.8 : 1,
+      bloomStrength: post && s.bloom ? profile.glow : 0,
+      bloomThreshold: profile.threshold,
+      motionBlur: post && s.motionBlur,
+      ao: post && s.ao,
     };
+    return tuning;
   };
+  R.setTuning(initialGfx.settings);
 
   R.showNotice = (msg) => {
     const el = R.$("error");
@@ -416,18 +472,27 @@
     return d;
   };
 
-  R.at = (d, x) => {
-    const u = (((d / R.LEN) % 1) + 1) % 1;
-    const p = track.getPointAt(u);
-    const t = track.getTangentAt(u);
+  const trackU = (d) => (((d / R.LEN) % 1) + 1) % 1;
+  const tangent = new T.Vector3();
+  R.heading = (d) => {
+    track.getTangentAt(trackU(d), tangent);
+    return Math.atan2(-tangent.x, -tangent.z);
+  };
+  R.trackPoint = (d, x, p, t = tangent) => {
+    const u = trackU(d);
+    track.getPointAt(u, p);
+    track.getTangentAt(u, t);
     p.x -= t.z * x;
     p.z += t.x * x;
+    return p;
+  };
+  R.at = (d, x) => {
+    const t = new T.Vector3();
+    const p = R.trackPoint(d, x, new T.Vector3(), t);
     return { p, h: Math.atan2(-t.x, -t.z), t };
   };
-
   R.place = (o, d, x, turn = 0) => {
-    const q = R.at(d, x);
-    o.position.copy(q.p);
-    o.rotation.y = q.h - turn;
+    R.trackPoint(d, x, o.position);
+    o.rotation.y = Math.atan2(-tangent.x, -tangent.z) - turn;
   };
 })();

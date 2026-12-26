@@ -5,18 +5,19 @@
   if (!R) return;
 
   R.showNotice(
-    "This game needs WebGL 2. Open Chrome with hardware acceleration enabled.",
+    "RAFTAAR needs WebGL 2. Enable hardware acceleration or try another compatible browser.",
   );
 
   let ren;
   try {
     ren = new T.WebGLRenderer({
-      antialias: true,
+      antialias: false,
       alpha: false,
       powerPreference: "high-performance",
     });
   } catch {
     R.renderer = null;
+    R.$("begin").disabled = true;
     return;
   }
 
@@ -37,11 +38,18 @@
     isWebGL2 &&
     Boolean(
       ren.extensions.has("EXT_color_buffer_float") ||
-        ren.extensions.has("EXT_color_buffer_half_float"),
+      ren.extensions.has("EXT_color_buffer_half_float"),
     );
-  const maxSamples = isWebGL2
-    ? Math.min(4, gl.getParameter(gl.MAX_SAMPLES) || 0)
-    : 0;
+  const sampleCounts =
+    gl.getInternalformatParameter(
+      gl.RENDERBUFFER,
+      floatRT ? gl.RGBA16F : gl.RGBA8,
+      gl.SAMPLES,
+    ) || [];
+  const maxSamples = Math.max(
+    0,
+    ...Array.from(sampleCounts).filter((n) => n <= 4),
+  );
   const supportsMSAA = maxSamples >= 2;
   const supportedAA = supportsMSAA ? ["Off", "FXAA", "MSAA"] : ["Off", "FXAA"];
   const rtType = floatRT ? T.HalfFloatType : T.UnsignedByteType;
@@ -54,7 +62,48 @@
     maxSamples,
     supportsMSAA,
     supportedAA,
+    threads: navigator.hardwareConcurrency || null,
+    memoryGB: navigator.deviceMemory || null,
+    maxCube: gl.getParameter(gl.MAX_CUBE_MAP_TEXTURE_SIZE),
+    maxRender: Math.min(maxTexSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)),
+    timer: !!gl.getExtension("EXT_disjoint_timer_query_webgl2"),
   };
+
+  const caps = R.capabilities;
+  R.available = (key, v) => {
+    if (key === "shadowQuality")
+      return R.GRAPHICS_TABLES.shadow[v].size <= caps.maxRender;
+    if (key === "textureQuality")
+      return R.GRAPHICS_TABLES.texture[v].size <= maxTexSize;
+    if (key === "antiAliasing") return supportedAA.includes(v);
+    if (key === "reflectionQuality")
+      return (
+        v === "Off" ||
+        (floatRT && R.GRAPHICS_TABLES.reflection[v].cubeSize <= caps.maxCube)
+      );
+    if (key === "ao") return !v || (floatRT && caps.maxRender >= 4096);
+    return true;
+  };
+  R.supportedSettings = (raw) => {
+    const s = R.sanitizeSettings(raw);
+    for (const key of [
+      "shadowQuality",
+      "textureQuality",
+      "reflectionQuality",
+    ]) {
+      while (!R.available(key, s[key])) {
+        s[key] = { Ultra: "High", High: "Medium", Medium: "Low", Low: "Off" }[
+          s[key]
+        ];
+      }
+    }
+    if (!R.available("antiAliasing", s.antiAliasing)) s.antiAliasing = "FXAA";
+    if (!R.available("ao", true)) s.ao = false;
+    return s;
+  };
+  for (const [name, preset] of Object.entries(R.GRAPHICS_PRESETS)) {
+    R.GRAPHICS_PRESETS[name] = R.supportedSettings(preset);
+  }
 
   const scene = new T.Scene();
   const cam = new T.PerspectiveCamera(55, 1, 0.12, 1600);
@@ -67,7 +116,7 @@
   rim.position.set(42, 26, 48);
   scene.add(hemi, sun, sun.target, rim);
 
-  const maxShadowCap = Math.min(4096, maxTexSize);
+  const maxShadowCap = Math.min(4096, caps.maxRender);
   sun.castShadow = true;
   sun.shadow.mapSize.set(
     Math.min(2048, maxShadowCap),
@@ -99,6 +148,24 @@
       toneMapped: false,
     }),
   );
+  const haze = { value: 0 };
+  const horizon = { value: scene.fog.color };
+  sky.material.onBeforeCompile = (shader) => {
+    shader.uniforms.haze = haze;
+    shader.uniforms.horizon = horizon;
+    shader.fragmentShader =
+      "uniform float haze; uniform vec3 horizon;\n" +
+      shader.fragmentShader.replace(
+        "#include <map_fragment>",
+        `
+        #include <map_fragment>
+        #ifdef USE_MAP
+        float elevation = abs(vMapUv.y-.5);
+        diffuseColor.rgb = mix(diffuseColor.rgb, horizon, haze*(1.-smoothstep(.0,.22,elevation)));
+        #endif
+      `,
+      );
+  };
   sky.renderOrder = -10;
   scene.add(sky);
 
@@ -134,9 +201,18 @@
   scene.add(sunGlow);
 
   // Environment reflections (IBL)
-  const pmrem = new T.PMREMGenerator(ren);
-  pmrem.compileEquirectangularShader();
-  pmrem.compileCubemapShader();
+  let pmrem = floatRT ? new T.PMREMGenerator(ren) : null;
+  function ensureSkyEnv() {
+    if (
+      skyEnvRT ||
+      !sky.material.map ||
+      !pmrem ||
+      R.getActiveTuning().reflection.mode === "none"
+    )
+      return;
+    skyEnvRT = pmrem.fromEquirectangular(sky.material.map);
+    scene.environment = skyEnvRT.texture;
+  }
 
   let skyEnvRT = null;
   let liveEnvRT = null;
@@ -175,8 +251,8 @@
     activeCubeSize = size;
     cubeRT = new T.WebGLCubeRenderTarget(size, {
       type: rtType,
-      generateMipmaps: true,
-      minFilter: T.LinearMipmapLinearFilter,
+      generateMipmaps: false,
+      minFilter: T.LinearFilter,
     });
     cubeCam = new T.CubeCamera(0.4, 1050, cubeRT);
     scene.add(cubeCam);
@@ -186,19 +262,11 @@
   if (window.alpine) {
     new T.TextureLoader().load(window.alpine, (tex) => {
       tex.colorSpace = T.SRGBColorSpace;
-      tex.mapping = T.EquirectangularReflectionMapping;
       tex.anisotropy = Math.min(8, maxAniso);
-      if (skyEnvRT) skyEnvRT.dispose();
-      skyEnvRT = pmrem.fromEquirectangular(tex);
-      const t = R.getActiveTuning();
-      scene.environment = t.reflection.mode === "none" ? null : skyEnvRT.texture;
-      if (R.studio) R.studio.environment = skyEnvRT.texture;
-      const skyMap = tex.clone();
-      skyMap.mapping = T.UVMapping;
-      skyMap.colorSpace = T.SRGBColorSpace;
-      skyMap.needsUpdate = true;
-      sky.material.map = skyMap;
+      tex.mapping = T.UVMapping;
+      sky.material.map = tex;
       sky.material.needsUpdate = true;
+      ensureSkyEnv();
       envDirty = true;
     });
   }
@@ -219,38 +287,36 @@
       return;
     }
 
-    const cubeSize = tuning.cubeSizeOverride || refl.cubeSize;
+    const cubeSize = refl.cubeSize;
     ensureCubeCam(cubeSize);
     const interval =
-      R.state.page === "race" ? refl.interval : Math.max(1400, refl.interval * 2);
+      R.state.page === "race" || R.state.benchmarking
+        ? tuning.reflectionInterval
+        : Math.max(1400, refl.interval * 2);
     if (!force && !envDirty && now - lastEnvUpdate < interval) return;
     lastEnvUpdate = now;
     envDirty = false;
 
-    const prevVis = body.visible;
-    const prevEnv = scene.environment;
-    const prevSkyPos = sky.position.clone();
-    const prevAutoShadow = ren.shadowMap.autoUpdate;
-
-    body.visible = false;
-    scene.environment = skyEnvRT ? skyEnvRT.texture : null;
-    cubeCam.position.copy(body.position).setY(1.35);
-    sky.position.copy(cubeCam.position);
-    ren.shadowMap.autoUpdate = false;
-
-    cubeCam.update(ren, scene);
-
-    ren.shadowMap.autoUpdate = prevAutoShadow;
-    sky.position.copy(prevSkyPos);
-    body.visible = prevVis;
-
-    const nextRT = pmrem.fromCubemap(cubeRT.texture);
-    scene.environment = nextRT.texture;
-    if (R.studio && R.studio.environment === prevEnv) {
-      R.studio.environment = skyEnvRT ? skyEnvRT.texture : nextRT.texture;
+    const previous = scene.environment;
+    const shadowUpdate = ren.shadowMap.autoUpdate;
+    const shadowDirty = ren.shadowMap.needsUpdate;
+    const position = sky.position.clone();
+    const visible = body.visible;
+    try {
+      body.visible = false;
+      scene.environment = skyEnvRT?.texture || null;
+      cubeCam.position.copy(body.position).setY(1.35);
+      sky.position.copy(cubeCam.position);
+      ren.shadowMap.autoUpdate = ren.shadowMap.needsUpdate = false;
+      cubeCam.update(ren, scene);
+      liveEnvRT = pmrem.fromCubemap(cubeRT.texture, liveEnvRT);
+    } finally {
+      ren.shadowMap.autoUpdate = shadowUpdate;
+      ren.shadowMap.needsUpdate = shadowDirty;
+      sky.position.copy(position);
+      body.visible = visible;
+      scene.environment = liveEnvRT?.texture || previous;
     }
-    if (liveEnvRT) liveEnvRT.dispose();
-    liveEnvRT = nextRT;
   }
 
   // Zero-dependency Post-Processing Pipeline (Bloom + Motion Blur + FXAA + ACES/sRGB)
@@ -280,9 +346,10 @@
     fragmentShader: `
       uniform sampler2D tDiffuse;
       uniform float uThreshold;
+      uniform vec2 uViewport;
       varying vec2 vUv;
       void main() {
-        vec3 col = texture2D(tDiffuse, vUv).rgb;
+        vec3 col = texture2D(tDiffuse, vUv * uViewport).rgb;
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
         float soft = smoothstep(uThreshold * 0.72, uThreshold * 1.35, lum);
         gl_FragColor = vec4(col * soft, 1.0);
@@ -291,6 +358,7 @@
     uniforms: {
       tDiffuse: { value: null },
       uThreshold: { value: 0.9 },
+      uViewport: { value: new T.Vector2(1, 1) },
     },
     depthTest: false,
     depthWrite: false,
@@ -330,6 +398,22 @@
       uniform float uSteer;
       uniform float uFxaa;
       uniform float uExposure;
+      uniform vec2 uViewport;
+      uniform float uGrade;
+      uniform sampler2D tDepth;
+      uniform vec2 uClip;
+      uniform float uOcclusion;
+
+      float eyeDepth(vec2 uv) {
+        float z = texture2D(tDepth, uv).r;
+        return uClip.x * uClip.y / (uClip.y - z * (uClip.y - uClip.x));
+      }
+      // Paired depth taps reject flat slopes and distant silhouettes.
+      float occlusion(vec2 uv, float z, vec2 axis) {
+        float a = z - eyeDepth(uv + axis);
+        float b = z - eyeDepth(uv - axis);
+        return smoothstep(.02,.24,a+b) * (1.0-smoothstep(.35,1.6,max(abs(a),abs(b))));
+      }
       varying vec2 vUv;
 
       vec3 sampleScene(vec2 uv) {
@@ -380,17 +464,25 @@
       }
 
       void main() {
-        vec3 col = sampleScene(vUv);
+        vec2 uv = vUv * uViewport;
+        vec3 col = sampleScene(uv);
+        if (uOcclusion > .5) {
+          float z = eyeDepth(uv);
+          vec2 r = uTexel * clamp(65.0/z, 2.0, 11.0);
+          float ao = occlusion(uv,z,vec2(r.x,0.0)) + occlusion(uv,z,vec2(0.0,r.y))
+                   + occlusion(uv,z,r*.48) + occlusion(uv,z,vec2(r.x,-r.y)*.48);
+          col *= 1.0 - ao*.074*(1.0-smoothstep(18.,42.,z));
+        }
 
         if (uMotionBlur > 0.002) {
           vec2 center = vUv - vec2(0.5, 0.45);
           float radial = length(center);
           vec2 vel = center * (uMotionBlur * 0.022 * radial) + vec2(uSteer * uMotionBlur * 0.009, 0.0);
           vec3 acc = col * 0.4;
-          acc += texture2D(tDiffuse, clamp(vUv - vel * 0.35, 0.0, 1.0)).rgb * 0.22;
-          acc += texture2D(tDiffuse, clamp(vUv - vel * 0.70, 0.0, 1.0)).rgb * 0.16;
-          acc += texture2D(tDiffuse, clamp(vUv - vel * 1.05, 0.0, 1.0)).rgb * 0.12;
-          acc += texture2D(tDiffuse, clamp(vUv + vel * 0.30, 0.0, 1.0)).rgb * 0.10;
+          acc += texture2D(tDiffuse, uViewport * clamp(vUv - vel * 0.35, 0.0, 1.0)).rgb * 0.22;
+          acc += texture2D(tDiffuse, uViewport * clamp(vUv - vel * 0.70, 0.0, 1.0)).rgb * 0.16;
+          acc += texture2D(tDiffuse, uViewport * clamp(vUv - vel * 1.05, 0.0, 1.0)).rgb * 0.12;
+          acc += texture2D(tDiffuse, uViewport * clamp(vUv + vel * 0.30, 0.0, 1.0)).rgb * 0.10;
           col = acc;
         }
 
@@ -398,6 +490,10 @@
           col += texture2D(tBloom, vUv).rgb * uBloomStrength;
         }
 
+        float luma = dot(col,vec3(.2126,.7152,.0722));
+        col = mix(vec3(luma),col,1.0 + .09*uGrade);
+        col *= mix(vec3(1.),mix(vec3(.93,1.,1.08),vec3(1.06,1.01,.96),smoothstep(.05,.8,luma)),uGrade);
+        col *= 1.0 - uGrade*.28*dot(vUv-.5,vUv-.5);
         col = linearToSrgb(acesFilm(col * uExposure));
         gl_FragColor = vec4(col, 1.0);
       }
@@ -411,6 +507,11 @@
       uSteer: { value: 0 },
       uFxaa: { value: 0 },
       uExposure: { value: 1.1 },
+      uViewport: { value: new T.Vector2(1, 1) },
+      uGrade: { value: 0 },
+      tDepth: { value: null },
+      uClip: { value: new T.Vector2() },
+      uOcclusion: { value: 0 },
     },
     depthTest: false,
     depthWrite: false,
@@ -435,17 +536,26 @@
 
   function needsPostPass() {
     const s = R.state.graphicsSettings;
-    return s.bloom || s.motionBlur || s.antiAliasing === "FXAA";
+    return s.bloom || s.motionBlur || s.ao || s.antiAliasing !== "Off";
   }
 
   function ensurePostTargets() {
     const s = R.state.graphicsSettings;
-    const size = ren.getDrawingBufferSize(new T.Vector2());
+    const size = ren.getDrawingBufferSize(bufferSize);
     const w = Math.max(1, Math.floor(size.x));
     const h = Math.max(1, Math.floor(size.y));
-    const wantSamples = s.antiAliasing === "MSAA" && supportsMSAA ? maxSamples : 0;
+    const wantSamples =
+      s.antiAliasing === "MSAA" && supportsMSAA ? maxSamples : 0;
 
-    if (sceneRT && rtW === w && rtH === h && rtSamples === wantSamples) return;
+    if (
+      sceneRT &&
+      rtW === w &&
+      rtH === h &&
+      rtSamples === wantSamples &&
+      Boolean(sceneRT.depthTexture) === s.ao &&
+      Boolean(bloomA) === s.bloom
+    )
+      return;
     disposePostTargets();
     rtW = w;
     rtH = h;
@@ -460,6 +570,8 @@
     if (wantSamples > 0) opts.samples = wantSamples;
     sceneRT = new T.WebGLRenderTarget(w, h, opts);
 
+    if (s.ao) sceneRT.depthTexture = new T.DepthTexture(w, h);
+    if (!s.bloom) return;
     const bw = Math.max(1, Math.floor(w / 4));
     const bh = Math.max(1, Math.floor(h / 4));
     const bOpts = {
@@ -477,24 +589,17 @@
     const s = tuning.settings;
 
     if (!needsPostPass()) {
-      disposePostTargets();
       ren.setRenderTarget(null);
       ren.render(scene, cam);
-      R.lastSceneCalls = ren.info.render.calls;
-      R.lastSceneTris = ren.info.render.triangles;
       return;
     }
-
-    ensurePostTargets();
 
     const prevTone = ren.toneMapping;
     ren.toneMapping = T.NoToneMapping;
     ren.setRenderTarget(sceneRT);
     ren.render(scene, cam);
-    R.lastSceneCalls = ren.info.render.calls;
-    R.lastSceneTris = ren.info.render.triangles;
 
-    if (s.bloom && bloomA && bloomB) {
+    if (tuning.bloomStrength && bloomA && bloomB) {
       brightMat.uniforms.tDiffuse.value = sceneRT.texture;
       brightMat.uniforms.uThreshold.value = tuning.bloomThreshold;
       quadMesh.material = brightMat;
@@ -516,11 +621,18 @@
       ren.render(postScene, postCam);
     }
 
-    compositeMat.uniforms.tDiffuse.value = sceneRT.texture;
+    const uniforms = compositeMat.uniforms;
+    uniforms.uGrade.value = tuning.profile.grade;
+    uniforms.tDepth.value = sceneRT.depthTexture;
+    uniforms.uClip.value.set(cam.near, cam.far);
+    uniforms.uOcclusion.value = tuning.ao ? 1 : 0;
+    uniforms.tDiffuse.value = sceneRT.texture;
     compositeMat.uniforms.tBloom.value = bloomA ? bloomA.texture : null;
     compositeMat.uniforms.uTexel.value.set(1 / rtW, 1 / rtH);
     compositeMat.uniforms.uBloomStrength.value = tuning.bloomStrength;
-    compositeMat.uniforms.uMotionBlur.value = s.motionBlur ? motionAmount : 0;
+    compositeMat.uniforms.uMotionBlur.value = tuning.motionBlur
+      ? motionAmount
+      : 0;
     compositeMat.uniforms.uSteer.value = steerAmount;
     compositeMat.uniforms.uFxaa.value = s.antiAliasing === "FXAA" ? 1 : 0;
     compositeMat.uniforms.uExposure.value = ren.toneMappingExposure;
@@ -532,29 +644,71 @@
     ren.toneMapping = prevTone;
   }
 
-  function computeEffectivePixelRatio() {
-    const scale = (R.state.graphicsSettings.resolutionScale || 100) / 100;
-    const baseDpr = Math.min(devicePixelRatio || 1, 2);
-    let dpr = baseDpr * scale;
-    // Prevent exceeding GPU max texture size or safe pixel budget on huge monitors
-    const maxDim = Math.max(innerWidth || 1, innerHeight || 1);
-    if (maxDim * dpr > maxTexSize * 0.9) dpr = (maxTexSize * 0.9) / maxDim;
-    return Math.max(0.45, dpr);
+  const bufferSize = new T.Vector2();
+  function resize() {
+    if (R.state.contextLost) return;
+    const { profile, settings, scale } = R.getActiveTuning();
+    const w = Math.max(1, innerWidth),
+      h = Math.max(1, innerHeight);
+    const post = needsPostPass();
+    const base = settings.resolutionScale / 100;
+    const ceiling = Math.min(
+      Math.min(devicePixelRatio || 1, profile.dpr) * base,
+      caps.maxRender / Math.max(w, h),
+      Math.sqrt(profile.pixels / (w * h)),
+    );
+    const ratio = (ceiling * scale) / base;
+    R.internalWidth = Math.max(1, Math.floor(w * ratio));
+    R.internalHeight = Math.max(1, Math.floor(h * ratio));
+    const output = post ? ceiling : ratio;
+    if (
+      ren.domElement.width !== Math.floor(w * output) ||
+      ren.domElement.height !== Math.floor(h * output)
+    ) {
+      ren.setDrawingBufferSize(w, h, output);
+    }
+    cam.aspect = w / h;
+    cam.updateProjectionMatrix();
+    if (post) {
+      ensurePostTargets();
+      // Keep allocations at the chosen ceiling, shrink only the active viewport.
+      sceneRT.viewport.set(0, 0, R.internalWidth, R.internalHeight);
+      sceneRT.scissor.copy(sceneRT.viewport);
+      sceneRT.scissorTest = true;
+      for (const mat of [brightMat, compositeMat]) {
+        mat.uniforms.uViewport.value.set(
+          R.internalWidth / rtW,
+          R.internalHeight / rtH,
+        );
+      }
+    } else if (sceneRT) disposePostTargets();
+    R.state.needsRender = true;
+  }
+  let resizePending = false;
+  addEventListener("resize", () => {
+    if (resizePending) return;
+    resizePending = true;
+    requestAnimationFrame(() => {
+      resizePending = false;
+      resize();
+    });
+  });
+
+  function applyRange(tuning) {
+    const far = R.WEATHER_MODES[R.state.weather][6];
+    scene.fog.far = far * tuning.distance.fogScale * tuning.range;
+    scene.fog.near = Math.min(48, scene.fog.far * 0.24);
+    cam.far = tuning.distance.camFar * tuning.range;
+    sky.scale.setScalar(Math.min(1, cam.far / 1000));
+    cam.updateProjectionMatrix();
+    if (R.rainGeo) R.rainGeo.setDrawRange(0, tuning.particle.rainCount * 2);
   }
 
-  function resize() {
-    ren.setPixelRatio(computeEffectivePixelRatio());
-    ren.setSize(innerWidth, innerHeight);
-    cam.aspect = innerWidth / innerHeight;
-    cam.updateProjectionMatrix();
-    if (needsPostPass()) ensurePostTargets();
-    else disposePostTargets();
-    if (R.state.page !== "home") {
-      R.state.needsRender = true;
-      renderFrame(0, 0);
-    }
-  }
-  addEventListener("resize", resize);
+  R.adapt = (level) => {
+    const tuning = R.setTuning(R.state.graphicsSettings, level);
+    applyRange(tuning);
+    resize();
+  };
 
   function mat(c, o = {}) {
     return new T.MeshStandardMaterial({
@@ -663,26 +817,25 @@
     R.state.flash = 0;
     const tuning = R.getActiveTuning();
     const s = tuning.settings;
-    const [tint, fog, light, power, ambient, env, far] = R.WEATHER_MODES[n];
+    const [tint, fog, light, power, ambient, env] = R.WEATHER_MODES[n];
 
+    haze.value = n === "Fog" ? 1 : n === "Thunderstorm" ? 0.85 : 0.28;
     sky.material.color.setHex(tint);
     scene.fog.color.setHex(fog);
-    scene.fog.far = far * tuning.distance.fogScale;
-    scene.fog.near = Math.min(48, scene.fog.far * 0.24);
-    cam.far = tuning.distance.camFar;
-    cam.updateProjectionMatrix();
-
+    applyRange(tuning);
+    rim.visible = s.profile !== "Low";
+    head.visible =
+      tuning.env.headlights && ["Night", "Thunderstorm", "Fog"].includes(n);
     sun.color.setHex(light);
     sun.intensity = power;
     hemi.intensity = ambient;
-    rim.intensity =
-      tuning.env.headlights
-        ? n === "Night"
-          ? 0.42
-          : n === "Thunderstorm"
-            ? 0.62
-            : 0.72
-        : 0.25;
+    rim.intensity = tuning.env.headlights
+      ? n === "Night"
+        ? 0.42
+        : n === "Thunderstorm"
+          ? 0.62
+          : 0.72
+      : 0.25;
     rim.color.setHex(
       n === "Sunset" ? 0x7b96ff : n === "Night" ? 0x5c84d6 : 0xcbe2ff,
     );
@@ -710,11 +863,18 @@
     const stormWeather = n === "Thunderstorm";
     const activeRain = stormWeather && s.weatherEffects;
     if (R.rain) R.rain.visible = activeRain;
+    if (R.mountains)
+      R.mountains.visible =
+        tuning.env.mountains && n !== "Fog" && !stormWeather;
     if (R.road) {
       R.road.roughnessMap = activeRain ? R.puddleMap : null;
-      R.road.roughness = activeRain ? 1.0 : 0.52;
-      R.road.metalness = activeRain ? 0.74 : 0.14;
-      R.road.bumpScale = activeRain ? 0.022 : s.textureQuality === "Low" ? 0 : 0.036;
+      R.road.roughness = activeRain ? 0.9 : 0.58;
+      R.road.metalness = activeRain ? 0.48 : 0.08;
+      R.road.bumpScale = activeRain
+        ? 0.022
+        : s.textureQuality === "Low"
+          ? 0
+          : 0.036;
       R.road.envMapIntensity =
         (activeRain ? 2.9 : 1.3) * tuning.reflection.envScale;
       R.road.needsUpdate = true;
@@ -724,53 +884,43 @@
         n === "Night" ? 1.95 : n === "Sunset" ? 0.45 : 0.1;
     }
     if (R.lamp) {
-      R.lamp.color.setHex(
-        n === "Night" || stormWeather ? 0xffe6a8 : 0xffd78e,
-      );
+      R.lamp.color.setHex(n === "Night" || stormWeather ? 0xffe6a8 : 0xffd78e);
     }
     if (R.lampGlows) {
       R.lampGlows.visible =
         tuning.env.lampGlows &&
         (n === "Night" || stormWeather || n === "Sunset");
     }
-    head.intensity =
-      tuning.env.headlights && (n === "Night" || stormWeather) ? 148 : 0;
+    head.intensity = head.visible ? 148 : 0;
     envDirty = true;
     R.state.needsRender = true;
     if (R.markOption) R.markOption("weather", n);
   }
 
-  let appliedTexQuality = null;
+  let appliedTexQuality = R.state.graphicsSettings.textureQuality;
 
   function applyGraphics(settingsOrPreset, persist = true) {
     let next;
     if (typeof settingsOrPreset === "string") {
       const preset = R.GRAPHICS_PRESETS[settingsOrPreset];
-      if (!preset) return;
+      if (!Object.hasOwn(R.profiles, settingsOrPreset)) return;
       next = R.cloneSettings(preset);
     } else {
       next = R.sanitizeSettings(settingsOrPreset);
     }
+    next = R.supportedSettings(next);
     R.state.graphicsSettings = next;
     R.state.graphicsPreset = R.detectPresetName(next);
-    if (persist) R.saveGraphics(next, R.state.perfOverlay);
-
-    const tuning = R.getActiveTuning();
+    const saved = persist && R.saveGraphics(next, R.state.perfOverlay);
+    R.performance?.reset();
+    const tuning = R.setTuning(next);
+    if (R.state.contextLost) return saved;
     const sh = tuning.shadow;
     const tx = tuning.texture;
-    const env = tuning.env;
-    const pt = tuning.particle;
+
     const rf = tuning.reflection;
 
-    // Tone mapping exposure tailored per quality level
-    ren.toneMappingExposure =
-      R.state.graphicsPreset === "Ultra"
-        ? 1.14
-        : R.state.graphicsPreset === "High"
-          ? 1.1
-          : R.state.graphicsPreset === "Medium"
-            ? 1.06
-            : 1.02;
+    ren.toneMappingExposure = tuning.profile.exposure;
 
     // Shadows (dispose old map when size/type changes)
     const desiredType =
@@ -824,31 +974,14 @@
       if (dirty) tex.needsUpdate = true;
     }
 
-    // Environment detail
-    if (R.treeMeshes) {
-      for (const mesh of R.treeMeshes) {
-        const full = mesh.userData.fullCount || 0;
-        mesh.count = Math.max(1, Math.round(full * env.treeRatio));
-      }
-    }
-    if (R.towerMesh) {
-      const full = R.towerMesh.userData.fullCount || 0;
-      R.towerMesh.count = Math.max(1, Math.round(full * env.towerRatio));
-    }
-    if (R.mountains) R.mountains.visible = env.mountains;
-
-    // Rain particle draw range
-    if (R.rainGeo && R.maxRainCount) {
-      const count = Math.min(R.maxRainCount, pt.rainCount);
-      R.rainGeo.setDrawRange(0, count * 2);
-    }
+    ensureSkyEnv();
 
     // Car material simplification vs PBR glossy reflections
     if (R.setCarQuality) R.setCarQuality(tuning);
 
     // Reflection pipeline
     if (rf.mode === "live") {
-      ensureCubeCam(tuning.cubeSizeOverride || rf.cubeSize);
+      ensureCubeCam(rf.cubeSize);
     } else {
       disposeCubeCam();
       scene.environment =
@@ -859,8 +992,9 @@
     resize();
     setWeather(R.state.weather);
 
-    if (R.syncGraphicsUI) R.syncGraphicsUI();
+    if (R.syncGraphicsUI && !R.state.benchmarking) R.syncGraphicsUI();
     R.state.needsRender = true;
+    return saved;
   }
 
   R.renderer = ren;
@@ -887,5 +1021,35 @@
   R.radialGlowTexture = radialGlowTexture;
   R.setWeather = setWeather;
   R.applyGraphics = applyGraphics;
-  R.getSkyEnvTexture = () => (skyEnvRT ? skyEnvRT.texture : null);
+  // Release listeners and stale GPU handles while their original context is
+  // lost. CPU geometry, textures and the active race remain available.
+  R.releaseGraphics = () => {
+    const resources = new Set([quadGeo, brightMat, blurMat, compositeMat]);
+    scene.traverse((node) => {
+      if (node.geometry) resources.add(node.geometry);
+      if (node.isInstancedMesh) resources.add(node);
+      if (node.customDepthMaterial) resources.add(node.customDepthMaterial);
+      if (node.material) {
+        resources.add(node.material);
+        for (const v of Object.values(node.material)) {
+          if (v?.isTexture) resources.add(v);
+        }
+      }
+    });
+    resources.forEach((resource) => resource.dispose());
+    R.releaseGrid?.(true);
+    pmrem?.dispose();
+    pmrem = null;
+    disposePostTargets();
+    disposeCubeCam();
+    skyEnvRT?.dispose();
+    skyEnvRT = scene.environment = null;
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null;
+  };
+  R.restoreGraphics = () => {
+    pmrem = floatRT ? new T.PMREMGenerator(ren) : null;
+    applyGraphics(R.state.graphicsSettings, false);
+    ren.shadowMap.needsUpdate = true;
+  };
 })();

@@ -10,7 +10,7 @@
     scene,
     groups,
     WEATHER_MODES,
-    GRAPHICS_PRESET_META,
+    profiles,
     GRAPHICS_PRESETS,
     CARS,
     state,
@@ -19,13 +19,11 @@
     mapProject,
     setWeather,
     applyGraphics,
-    loadCar,
     createCar,
-    renderThumbnail,
+
     muteEngine,
     cloneSettings,
     detectPresetName,
-    saveGraphics,
   } = R;
 
   const keys = new Set();
@@ -60,6 +58,11 @@
 
   function show(name) {
     state.page = name;
+    $("perf").hidden = !state.perfOverlay || name === "home";
+    R.resetClock?.();
+    R.performance.reset();
+    if (name === "connect") R.loadGrid().catch(() => {});
+    if (name === "finish") R.resetCrashFX();
     muteEngine();
     state.paused = false;
     keys.clear();
@@ -70,7 +73,7 @@
     $("race").hidden = name !== "race";
     $("shade").hidden = name === "race";
     for (const panel of $("menu").children) {
-      panel.hidden = panel.id !== name;
+      if (panel.tagName === "SECTION") panel.hidden = panel.id !== name;
     }
     $("menu").scrollTop = 0;
     state.needsRender = true;
@@ -78,22 +81,48 @@
     if (name === "home") {
       state.opponents.forEach((o) => scene.remove(o.m));
       state.opponents = [];
+      state.racers = [];
+      state.phoneRace = false;
+      R.adapt(0);
+      R.releaseGrid();
       R.resetCrashFX();
     }
   }
 
   function togglePause() {
     if (state.page !== "race") return;
+    if (
+      (state.contextLost && state.paused) ||
+      state.benchmarking ||
+      !$("gfx-overlay").hidden
+    )
+      return;
     state.paused = !state.paused;
+    if (!state.paused) {
+      state.phoneRace = !!window.phoneStatus?.().connected;
+      $("disconnect").hidden = true;
+    }
+    R.resetClock?.();
+    R.performance.reset();
     muteEngine();
     keys.clear();
     $("paused").hidden = !state.paused;
   }
 
   function selectCar(i) {
+    if (state.selectedCar === i && state.body?.levels) return;
     if (state.body) scene.remove(state.body);
     state.selectedCar = i;
-    state.body = createCar(i);
+    const selected = (state.body = createCar(i));
+    $("car-progress").textContent = "Loading " + CARS[i] + "…";
+    selected.ready.then(() => {
+      if (state.body !== selected) return;
+      $("car-progress").textContent = selected.levels ? "" : "Car unavailable";
+      if (state.page === "garage" && !state.contextLost) {
+        R.releaseGrid();
+        R.renderer.compile(selected, R.cam, scene);
+      }
+    });
     state.needsRender = true;
     markOption("cars", i);
   }
@@ -143,7 +172,7 @@
     if (menuBadge) menuBadge.textContent = label;
     if (pauseBadge) pauseBadge.textContent = label;
     const perfEl = $("perf");
-    if (perfEl) perfEl.hidden = !state.perfOverlay;
+    if (perfEl) perfEl.hidden = !state.perfOverlay || state.page === "home";
     const perfPreset = $("perf-preset");
     if (perfPreset) perfPreset.textContent = state.graphicsPreset.toUpperCase();
   }
@@ -151,29 +180,34 @@
 
   function buildGraphicsMenu() {
     const presetHost = $("gfx-presets");
-    presetHost.innerHTML = "";
-    for (const [name, meta] of Object.entries(GRAPHICS_PRESET_META)) {
+    presetHost.innerHTML = `<button id="gfx-auto" type="button" class="gfx-card">
+      <span class="gfx-card-title">Auto Detect</span>
+      <span class="gfx-card-sub">Run benchmark</span>
+      <svg width="54" height="12" viewBox="0 0 54 12" fill="none" aria-hidden="true">
+        <path d="M0 7h12l3-5 4 9 4-7 3 3h28" stroke="currentColor" stroke-width="1.7"/>
+      </svg></button>`;
+    for (const [name, meta] of Object.entries(profiles)) {
       const card = document.createElement("button");
       card.type = "button";
       card.className = "gfx-card";
       card.setAttribute("aria-pressed", "false");
       const bars = [1, 2, 3, 4]
-        .map((n) => `<i class="${n <= meta.impactLevel ? "on" : ""}"></i>`)
+        .map(
+          (n) =>
+            `<i class="${n <= Object.keys(profiles).indexOf(name) + 1 ? "on" : ""}"></i>`,
+        )
         .join("");
       card.innerHTML = `
-        <div class="gfx-card-top">
-          <span class="gfx-card-title">${meta.label}</span>
-          <span class="gfx-card-check"></span>
-        </div>
-        <div class="gfx-card-sub">${meta.subtitle}</div>
-        <p class="gfx-card-desc">${meta.description}</p>
-        <div class="gfx-impact">
-          <span class="gfx-bars">${bars}</span>
-          <span>${meta.impact}</span>
-        </div>
-      `;
+        <span class="gfx-card-top"><span class="gfx-card-title">${name}</span>
+          <span class="gfx-card-check"></span></span>
+        <span class="gfx-card-sub">${meta.label}</span>
+        <span class="gfx-bars">${bars}</span>`;
       card.onclick = () => {
-        draftSettings = cloneSettings(GRAPHICS_PRESETS[name]);
+        draftSettings = {
+          ...GRAPHICS_PRESETS[name],
+          adaptive: draftSettings.adaptive,
+        };
+        $("gfx-bench").hidden = true;
         syncDraftUI();
       };
       presetCardRefs[name] = card;
@@ -203,16 +237,19 @@
     function addSelect(key, labelText, subText, options) {
       const ctrl = makeRow(labelText, subText);
       const sel = document.createElement("select");
+      sel.setAttribute("aria-label", labelText);
       for (const opt of options) {
         const o = document.createElement("option");
         o.value = String(opt.value);
         o.textContent = opt.label;
-        if (opt.disabled) o.disabled = true;
+        if (opt.disabled || !R.available(key, opt.value)) {
+          o.disabled = true;
+          o.textContent = opt.value + " (N/A)";
+        }
         sel.append(o);
       }
       sel.onchange = () => {
-        draftSettings[key] =
-          key === "fpsLimit" ? Number(sel.value) : sel.value;
+        draftSettings[key] = key === "fpsLimit" ? Number(sel.value) : sel.value;
         syncDraftUI();
       };
       ctrl.append(sel);
@@ -228,6 +265,8 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "gfx-toggle";
+      btn.setAttribute("aria-label", labelText);
+      btn.disabled = !R.available(key, true);
       btn.onclick = () => {
         if (isPerf) draftPerf = !draftPerf;
         else draftSettings[key] = !draftSettings[key];
@@ -237,7 +276,7 @@
       controlRefs[key] = {
         set: (v) => {
           btn.setAttribute("aria-pressed", String(Boolean(v)));
-          btn.textContent = v ? "On" : "Off";
+          btn.textContent = btn.disabled ? "N/A" : v ? "On" : "Off";
         },
       };
     }
@@ -247,6 +286,7 @@
       const ctrl = makeRow("Resolution Scale", "Internal render sharpness");
       const range = document.createElement("input");
       range.type = "range";
+      range.setAttribute("aria-label", "Resolution scale");
       range.min = "50";
       range.max = "150";
       range.step = "5";
@@ -270,7 +310,9 @@
     addSelect("fpsLimit", "FPS Limit", "Render cap (physics stays 90Hz)", [
       { value: 30, label: "30 FPS" },
       { value: 60, label: "60 FPS" },
+      { value: 90, label: "90 FPS" },
       { value: 120, label: "120 FPS" },
+      { value: 144, label: "144 FPS" },
       { value: 0, label: "Unlimited" },
     ]);
 
@@ -284,11 +326,17 @@
     ]);
 
     // 4. Texture Quality
-    addSelect("textureQuality", "Texture Quality", "Road & terrain resolution", [
-      { value: "Low", label: "Low" },
-      { value: "Medium", label: "Medium" },
-      { value: "High", label: "High" },
-    ]);
+    addSelect(
+      "textureQuality",
+      "Texture Quality",
+      "Road & terrain resolution",
+      [
+        { value: "Low", label: "Low" },
+        { value: "Medium", label: "Medium" },
+        { value: "High", label: "High" },
+        { value: "Ultra", label: "Ultra" },
+      ],
+    );
 
     // 5. Reflection Quality
     addSelect(
@@ -325,16 +373,23 @@
     // 8. Motion Blur
     addToggle("motionBlur", "Motion Blur", "Speed & boost radial blur");
     // 9. Particle Quality
-    addSelect("particleQuality", "Particle Quality", "Sparks, smoke, dust & rain", [
-      { value: "Low", label: "Low (−80%)" },
-      { value: "Medium", label: "Medium" },
-      { value: "High", label: "High" },
-    ]);
+    addSelect(
+      "particleQuality",
+      "Particle Quality",
+      "Sparks, smoke, dust & rain",
+      [
+        { value: "Low", label: "Low (−80%)" },
+        { value: "Medium", label: "Medium" },
+        { value: "High", label: "High" },
+        { value: "Ultra", label: "Ultra" },
+      ],
+    );
     // 10. Environment Detail
     addSelect("envDetail", "Environment Detail", "Trees, towers & mountains", [
       { value: "Low", label: "Low" },
       { value: "Medium", label: "Medium" },
       { value: "High", label: "High" },
+      { value: "Ultra", label: "Ultra" },
     ]);
     // 11. Weather Effects
     addToggle("weatherEffects", "Weather Effects", "Rain, puddles & lightning");
@@ -343,11 +398,18 @@
       { value: "Low", label: "Low" },
       { value: "Medium", label: "Medium" },
       { value: "High", label: "High" },
+      { value: "Ultra", label: "Ultra" },
     ]);
     // 13. Camera Shake
     addToggle("cameraShake", "Camera Shake", "Impact vibration feedback");
-    // 14. Performance Monitor
-    addToggle("perfOverlay", "Performance Monitor", "FPS, frame time & draw calls", true);
+    addToggle("ao", "Ambient Occlusion", "Depth-based contact shading");
+    addToggle("adaptive", "Adaptive Graphics", "Adjust quality during racing");
+    addToggle(
+      "perfOverlay",
+      "Performance Monitor",
+      "FPS, frame time & draw calls",
+      true,
+    );
   }
 
   function openGraphicsMenu() {
@@ -357,83 +419,118 @@
     syncDraftUI();
     $("gfx-bench").hidden = true;
     $("gfx-overlay").hidden = false;
+    $("menu").inert = $("race").inert = true;
+    document.querySelector(".gfx-modal").scrollTop = 0;
+    $("gfx-title").focus({ preventScroll: true });
   }
 
   function closeGraphicsMenu() {
     const overlay = $("gfx-overlay");
+    if (state.benchmarking) return;
     if (overlay) overlay.hidden = true;
+    $("menu").inert = $("race").inert = false;
   }
 
   $("open-gfx-menu").onclick = openGraphicsMenu;
   $("open-gfx-pause").onclick = openGraphicsMenu;
   $("gfx-back").onclick = closeGraphicsMenu;
 
+  function report(message) {
+    $("gfx-bench").hidden = false;
+    $("gfx-bench-text").textContent = message;
+    if (!state.benchmarking)
+      $("gfx-bench").scrollIntoView({ block: "nearest" });
+  }
+
   $("gfx-apply").onclick = () => {
     state.perfOverlay = draftPerf;
-    if (!R.capabilities.supportsMSAA && draftSettings.antiAliasing === "MSAA") {
-      draftSettings.antiAliasing = "FXAA";
-    }
-    applyGraphics(draftSettings, true);
+    const saved = applyGraphics(draftSettings);
     syncDraftUI();
-    const bench = $("gfx-bench");
-    const txt = $("gfx-bench-text");
-    bench.hidden = false;
-    txt.textContent =
-      "Saved " +
-      state.graphicsPreset.toUpperCase() +
-      " graphics settings (" +
-      draftSettings.resolutionScale +
-      "% scale).";
+    report(
+      (saved ? "Saved" : "Applied for this session") +
+        " · " +
+        state.graphicsPreset +
+        " · " +
+        draftSettings.resolutionScale +
+        "% scale",
+    );
   };
 
   $("gfx-reset").onclick = () => {
     draftSettings = cloneSettings(GRAPHICS_PRESETS[R.DEFAULT_GRAPHICS_PRESET]);
     draftPerf = false;
-    state.perfOverlay = false;
-    applyGraphics(draftSettings, true);
-    syncDraftUI();
-    $("gfx-bench").hidden = false;
-    $("gfx-bench-text").textContent =
-      "Reset to default preset (" + R.DEFAULT_GRAPHICS_PRESET.toUpperCase() + ").";
+    $("gfx-apply").click();
   };
 
+  buildGraphicsMenu();
   $("gfx-auto").onclick = async () => {
-    const btn = $("gfx-auto");
-    const bench = $("gfx-bench");
-    const txt = $("gfx-bench-text");
-    if (state.benchmarking || typeof R.runGraphicsBenchmark !== "function") return;
-    btn.disabled = true;
-    bench.hidden = false;
-    txt.textContent = "Running short GPU benchmark…";
+    if (state.benchmarking || state.contextLost) return;
+    const modal = document.querySelector(".gfx-modal");
+    modal.inert = true;
+    modal.scrollTop = 0;
+    let result;
     try {
-      const res = await R.runGraphicsBenchmark();
-      draftSettings = cloneSettings(GRAPHICS_PRESETS[res.recommended]);
-      syncDraftUI();
-      txt.textContent =
-        `Recommended: ${res.recommended.toUpperCase()} · ` +
-        `Measured ${res.fps.toFixed(0)} FPS (${res.medianMs.toFixed(1)} ms/frame) · ` +
-        `${res.info}. Click Apply Settings to save.`;
-    } catch {
-      txt.textContent = "Benchmark unavailable. Select a preset manually.";
+      result = await R.runGraphicsBenchmark(report);
+      R.lastBenchmark = result;
+    } catch (error) {
+      console.warn("Benchmark interrupted", error);
     } finally {
-      btn.disabled = false;
+      modal.inert = false;
     }
+    const name = result?.recommended || R.DEFAULT_GRAPHICS_PRESET;
+    const m = result?.results.find((row) => row.name === name);
+    draftSettings = {
+      ...GRAPHICS_PRESETS[name],
+      adaptive: draftSettings.adaptive,
+    };
+    state.perfOverlay = draftPerf;
+    state.graphicsSettings.adaptive = draftSettings.adaptive;
+    const saved = R.saveGraphics(state.graphicsSettings, draftPerf);
+    syncGraphicsUI();
+    syncDraftUI();
+    report(
+      (m ? "Auto · " : "Benchmark interrupted · ") +
+        name +
+        (saved ? " saved" : " applied for this session") +
+        (m
+          ? ` · ${m.fps.toFixed(1)} FPS · median ${m.medianMs.toFixed(1)} ms · P95 ${m.p95.toFixed(1)} ms`
+          : "") +
+        (m && !m.stable ? " · Below target" : ""),
+    );
   };
 
-  // Performance monitor updater (called ~4x/sec from main.js)
+  function write(id, value) {
+    const el = $(id);
+    if (el.textContent !== String(value)) el.textContent = value;
+  }
+  R.write = write;
   R.updatePerfOverlay = (m) => {
-    if (!state.perfOverlay) return;
-    const fpsEl = $("perf-fps");
-    fpsEl.textContent = String(Math.round(m.fps));
-    fpsEl.className =
-      m.fps >= 55 ? "perf-good" : m.fps >= 30 ? "perf-mid" : "perf-low";
-    $("perf-avg").textContent = String(Math.round(m.avgFps));
-    $("perf-ms").textContent = m.frameMs.toFixed(1) + " ms";
-    $("perf-res").textContent = m.width + "×" + m.height;
-    $("perf-preset").textContent = state.graphicsPreset.toUpperCase();
-    $("perf-draws").textContent = String(m.draws);
-    $("perf-tris").textContent =
-      m.tris >= 1000 ? (m.tris / 1000).toFixed(1) + "k" : String(m.tris);
+    const t = R.getActiveTuning();
+    const phone = window.phoneStatus?.();
+    $("perf-fps").className =
+      m.avgFps >= 0.94 * t.target
+        ? "perf-good"
+        : m.avgFps >= 0.7 * t.target
+          ? "perf-mid"
+          : "perf-low";
+    for (const [key, value] of Object.entries({
+      fps: Math.round(m.fps),
+      avg: Math.round(m.avgFps),
+      low: Math.round(m.low),
+      ms: m.frameMs.toFixed(1) + " ms",
+      cpu: m.cpuMs.toFixed(1) + " ms",
+      gpu: m.gpuMs == null ? "N/A" : m.gpuMs.toFixed(1) + " ms",
+      draws: m.draws,
+      tris: Math.round(m.tris / 1000) + "k",
+      tex: m.textures,
+      geo: m.geometries,
+      res: m.width + "×" + m.height,
+      dpr: devicePixelRatio.toFixed(2),
+      adaptive: t.settings.adaptive ? "On · " + t.level : "Off",
+      phone: phone?.connected ? "Online" : "Offline",
+      lag: phone?.latency == null ? "N/A" : Math.round(phone.latency) + " ms",
+    }))
+      write("perf-" + key, value);
   };
 
   // Build standard menu options
@@ -466,23 +563,14 @@
     b.setAttribute("aria-pressed", g.visible);
   }
 
-  buildGraphicsMenu();
   applyGraphics(state.graphicsSettings, false);
 
   CARS.forEach((name, i) => {
     const b = option("cars", name, i, () => selectCar(i));
-    b.disabled = true;
     const img = document.createElement("img");
     img.alt = "";
+    img.src = "assets/previews/car" + i + ".png";
     b.prepend(img);
-    loadCar(i)
-      .then((model) => {
-        b.disabled = false;
-        renderThumbnail(model, img);
-      })
-      .catch(() => {
-        b.textContent = name + " · unavailable";
-      });
   });
   selectCar(0);
 
@@ -502,7 +590,10 @@
     for (const btn of fsButtons) {
       btn.textContent = active ? "🗗" : "⛶";
       btn.setAttribute("aria-pressed", String(active));
-      btn.setAttribute("aria-label", active ? "Exit fullscreen" : "Enter fullscreen");
+      btn.setAttribute(
+        "aria-label",
+        active ? "Exit fullscreen" : "Enter fullscreen",
+      );
     }
   }
   function toggleFullscreen() {
@@ -537,7 +628,8 @@
         return;
       }
     }
-    if (state.page !== "race" || !$("gfx-overlay").hidden) return;
+    if (state.page !== "race" || state.paused || !$("gfx-overlay").hidden)
+      return;
     if (RACE_KEYS.has(e.code)) {
       e.preventDefault();
       keys.add(e.code);
@@ -546,7 +638,8 @@
   window.addEventListener("keyup", (e) => keys.delete(e.code));
   window.addEventListener("blur", () => keys.clear());
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && state.page === "race" && !state.paused) togglePause();
+    if (document.hidden && state.page === "race" && !state.paused)
+      togglePause();
   });
 
   for (const b of document.querySelectorAll("[data-key]")) {
@@ -564,43 +657,62 @@
   // Minimap & HUD updater
   const mc = $("map").getContext("2d");
   const startPt = mapProject(at(0, 0).p);
+  const marker = new T.Vector3();
 
-  function updateHUD() {
+  const path = new Path2D();
+  mapPoints.forEach((p, i) => path[i ? "lineTo" : "moveTo"](...mapProject(p)));
+  path.closePath();
+  mc.strokeStyle = "#ffffffa6";
+  mc.lineWidth = 6;
+  mc.lineJoin = "round";
+  let lastHud = -Infinity,
+    lastRank = -Infinity,
+    lastNitro;
+  function updateHUD(now) {
     const me = state.me;
-    if (!me) return;
-    $("lap").textContent =
-      Math.min(state.lapsTarget, state.laps.length + 1) +
-      " / " +
-      state.lapsTarget;
-    $("place").textContent =
-      ord(1 + state.opponents.filter((o) => o.d > me.d).length) + " / 5";
-    $("clock").textContent = R.formatTime(Math.max(state.elapsed, 0));
-    $("speed").textContent = Math.round(me.s * 3.6);
-    $("fill").style.width = me.nitro * 20 + "%";
-    $("fill").style.background =
-      me.nitro >= R.CONSTANTS.NITRO_MAX || me.boost ? "#ff723f" : "#68e9ff";
-    $("nitro").textContent = me.boost
-      ? "BOOSTING"
-      : me.nitro >= R.CONSTANTS.NITRO_MAX
-        ? "BOOST READY"
-        : "BOOST";
-
+    if (!me || now - lastHud < 39) return;
+    lastHud = now;
+    if (now - lastRank >= 190) {
+      lastRank = now;
+      write(
+        "lap",
+        Math.min(state.lapsTarget, state.laps.length + 1) +
+          " / " +
+          state.lapsTarget,
+      );
+      write(
+        "place",
+        ord(1 + state.opponents.filter((o) => o.d > me.d).length) + " / 5",
+      );
+    }
+    write("clock", R.formatTime(Math.max(state.elapsed, 0)));
+    write("speed", Math.round(me.s * 3.6));
+    if (lastNitro !== me.nitro) {
+      lastNitro = me.nitro;
+      $("fill").style.width = me.nitro * 20 + "%";
+      $("fill").style.background =
+        me.nitro >= R.CONSTANTS.NITRO_MAX || me.boost ? "#ff723f" : "#68e9ff";
+    }
+    write(
+      "nitro",
+      me.boost
+        ? "BOOSTING"
+        : me.nitro >= R.CONSTANTS.NITRO_MAX
+          ? "BOOST READY"
+          : "BOOST",
+    );
     mc.clearRect(0, 0, 210, 210);
-    mc.beginPath();
-    mapPoints.forEach((p, i) => mc[i ? "lineTo" : "moveTo"](...mapProject(p)));
-    mc.closePath();
-    mc.strokeStyle = "#ffffffa6";
-    mc.lineWidth = 6;
-    mc.lineJoin = "round";
-    mc.stroke();
+    mc.stroke(path);
 
     mc.beginPath();
     mc.arc(startPt[0], startPt[1], 4, 0, Math.PI * 2);
     mc.fillStyle = "#ffe0a3";
     mc.fill();
 
-    for (const o of [...state.opponents, me]) {
-      const [px, py] = mapProject(at(o.d, 0).p);
+    for (const o of state.racers) {
+      const [px, py] = mapProject(
+        R.track.getPointAt((((o.d / R.LEN) % 1) + 1) % 1, marker),
+      );
       mc.beginPath();
       mc.arc(px, py, o === me ? 8 : 5, 0, Math.PI * 2);
       mc.fillStyle = o === me ? "#ff652d" : "#ecffff";
@@ -611,5 +723,6 @@
   R.keys = keys;
   R.show = show;
   R.togglePause = togglePause;
+  R.selectCar = selectCar;
   R.updateHUD = updateHUD;
 })();

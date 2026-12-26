@@ -57,7 +57,11 @@
     if (!ac || ac.state !== "running" || power <= 0) return;
     const now = ac.currentTime;
     const len = Math.min(0.45, 0.18 + power * 0.16);
-    const buf = ac.createBuffer(1, Math.floor(ac.sampleRate * len), ac.sampleRate);
+    const buf = ac.createBuffer(
+      1,
+      Math.floor(ac.sampleRate * len),
+      ac.sampleRate,
+    );
     const data = buf.getChannelData(0);
     for (let i = 0; i < data.length; i++) {
       data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (data.length * 0.28));
@@ -101,9 +105,14 @@
   scene.add(sparkMesh);
 
   const smokeMesh = new T.InstancedMesh(
-    new T.DodecahedronGeometry(0.55, 0),
+    new T.PlaneGeometry(1.8, 1.8),
     new T.MeshBasicMaterial({
-      color: 0xb8bec8,
+      map: R.radialGlowTexture([
+        [0, "#ffffffbc"],
+        [0.5, "#dde6ff70"],
+        [1, "#ccd0e000"],
+      ]),
+      color: 0xd2d9e3,
       transparent: true,
       opacity: 0.48,
       depthWrite: false,
@@ -113,6 +122,7 @@
   smokeMesh.frustumCulled = false;
   scene.add(smokeMesh);
 
+  sparkMesh.visible = smokeMesh.visible = false;
   const sparkTmp = new T.Object3D();
   const sparkColor = new T.Color();
   const lookTarget = new T.Vector3();
@@ -124,7 +134,12 @@
     sparkTmp.scale.setScalar(0);
     sparkTmp.updateMatrix();
     sparkMesh.setMatrixAt(i, sparkTmp.matrix);
-    sparkData.push({ life: 0, maxLife: 1, p: new T.Vector3(), v: new T.Vector3() });
+    sparkData.push({
+      life: 0,
+      maxLife: 1,
+      p: new T.Vector3(),
+      v: new T.Vector3(),
+    });
   }
   for (let i = 0; i < MAX_SMOKE; i++) {
     sparkTmp.scale.setScalar(0);
@@ -152,6 +167,7 @@
     }
     sparkMesh.instanceMatrix.needsUpdate = true;
     smokeMesh.instanceMatrix.needsUpdate = true;
+    sparkMesh.visible = smokeMesh.visible = false;
     sparkCursor = 0;
     smokeCursor = 0;
   }
@@ -182,7 +198,9 @@
   }
 
   function spawnSmoke(pos, count = 6, scale = 1.2) {
-    const fxScale = R.getActiveTuning ? R.getActiveTuning().particle.fxScale : 1;
+    const fxScale = R.getActiveTuning
+      ? R.getActiveTuning().particle.fxScale
+      : 1;
     const n = Math.max(1, Math.round(count * fxScale));
     for (let i = 0; i < n; i++) {
       const sm = smokeData[smokeCursor];
@@ -261,12 +279,15 @@
         sm.v.multiplyScalar(Math.exp(-dt * 2.2));
         const t = 1 - sm.life / sm.maxLife;
         sparkTmp.position.copy(sm.p);
-        sparkTmp.rotation.set(t * 1.8, i, t);
+        sparkTmp.quaternion.copy(R.cam.quaternion);
+        sparkTmp.rotateZ(i + t * 1.8);
         sparkTmp.scale.setScalar(sm.s * (0.55 + t * 1.5) * (1 - t * 0.65));
       }
       sparkTmp.updateMatrix();
       smokeMesh.setMatrixAt(i, sparkTmp.matrix);
     }
+    sparkMesh.visible = dirtySp;
+    smokeMesh.visible = dirtySm;
     if (dirtySp) sparkMesh.instanceMatrix.needsUpdate = true;
     if (dirtySm) smokeMesh.instanceMatrix.needsUpdate = true;
   }

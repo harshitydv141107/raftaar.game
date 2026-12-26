@@ -4,18 +4,25 @@ Extract the entire folder before opening the game. Use a browser with WebGL 2.
 
 KEYBOARD
 Open index.html in Chrome. Pick a lap count, car, weather and graphics preset
-(Low, Normal, High or Ultra; also adjustable from the Pause menu). On Connect
+(Auto Detect, Low, Medium, High or Ultra, also available from Pause). On Connect
 phone, press Start race to play with the keyboard. The game accelerates
 automatically. Steer with A / D or the left and right arrows. Hold S or down
 to brake. Collect five cyan bottles, then press Space or up for boost. Escape
 pauses. Race against four opponents. Replay keeps the same configuration.
+
+GRAPHICS
+Medium is the default. Auto Detect tests a moving pack and saves its choice.
+Keep the tab visible until testing finishes. Apply Settings saves manual edits.
+Adaptive Graphics temporarily trades quality for speed during the race.
+See PERFORMANCE.md in the repository for tests and deployment details.
 
 PHONE ON THE SAME WI-FI
 On Mac, run Start-Mac.command with Python 3 installed. Alternatively, open
 Terminal in this folder and run python3 server.py. On Windows use py server.py.
 Open the printed 127.0.0.1 address on the computer. Pick laps, car and weather.
 Scan the QR code with your phone camera. Wait for Phone connected, then start.
-Use the left and right buttons, Brake and Boost. Keep the phone page visible.
+Use the left and right buttons, Brake, Boost and Pause. Keep the phone page visible.
+If the link drops, reconnect and tap Resume or use the keyboard.
 If you cannot scan, open the phone URL printed by the server. Both devices must
 be able to reach each other on Wi-Fi. Ctrl+C in Terminal stops the server.
 

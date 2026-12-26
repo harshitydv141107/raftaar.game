@@ -20,6 +20,15 @@
       <div><span>PRESET</span><strong id="perf-preset">--</strong></div>
       <div><span>DRAW</span><strong id="perf-draws">--</strong></div>
       <div><span>TRIS</span><strong id="perf-tris">--</strong></div>
+      <div><span>1% LOW</span><strong id="perf-low">--</strong></div>
+      <div><span>CPU</span><strong id="perf-cpu">--</strong></div>
+      <div><span>GPU</span><strong id="perf-gpu">--</strong></div>
+      <div><span>TEX</span><strong id="perf-tex">--</strong></div>
+      <div><span>GEO</span><strong id="perf-geo">--</strong></div>
+      <div><span>DPR</span><strong id="perf-dpr">--</strong></div>
+      <div><span>ADAPT</span><strong id="perf-adaptive">--</strong></div>
+      <div><span>PHONE</span><strong id="perf-phone">--</strong></div>
+      <div><span>RTT EST</span><strong id="perf-lag">--</strong></div>
     </aside>
     <main id="menu">
       <section id="home">
@@ -36,6 +45,7 @@
         <button class="back" data-page="home">‹ &nbsp; Back</button>
         <h2>Choose car</h2>
         <div id="cars" class="choices"></div>
+        <div id="car-progress" role="status"></div>
         <button class="primary" data-page="climate">
           Choose weather <span>→</span>
         </button>
@@ -49,7 +59,7 @@
         <h3>Graphics</h3>
         <button class="gfx-entry" id="open-gfx-menu" type="button">
           <span>Graphics Settings</span>
-          <span class="gfx-pill" id="gfx-badge-menu">HIGH ›</span>
+          <span class="gfx-pill" id="gfx-badge-menu">MEDIUM ›</span>
         </button>
         <button class="primary" data-page="connect">
           Continue <span>→</span>
@@ -102,9 +112,10 @@
       <div id="paused" hidden>
         <div class="panel">
           <h2>Paused</h2>
+          <p id="disconnect" hidden>Phone disconnected. Reconnect or resume with the keyboard.</p>
           <button class="gfx-entry" id="open-gfx-pause" type="button">
             <span>Graphics Settings</span>
-            <span class="gfx-pill" id="gfx-badge-pause">HIGH ›</span>
+            <span class="gfx-pill" id="gfx-badge-pause">MEDIUM ›</span>
           </button>
           <button class="primary" id="resume">Resume</button
           ><button data-page="home">Main menu</button>
@@ -115,18 +126,18 @@
       <div class="gfx-modal">
         <div class="gfx-head">
           <div>
-            <div class="gfx-eyebrow">VISUAL &amp; PERFORMANCE</div>
-            <h2 id="gfx-title">Graphics Settings</h2>
+            <div class="gfx-eyebrow">RAFTAAR &nbsp; / &nbsp; PERFORMANCE</div>
+            <h2 id="gfx-title" tabindex="-1">Graphics Settings</h2>
           </div>
           <div class="gfx-active-wrap">
-            <span class="gfx-active-label">ACTIVE</span>
-            <strong class="gfx-active-pill" id="gfx-active-pill">HIGH</strong>
+            <span class="gfx-active-label">SELECTED</span>
+            <strong class="gfx-active-pill" id="gfx-active-pill">MEDIUM</strong>
           </div>
         </div>
 
         <div class="gfx-presets" id="gfx-presets"></div>
 
-        <div class="gfx-bench" id="gfx-bench" hidden>
+        <div class="gfx-bench" role="status" id="gfx-bench" hidden>
           <span id="gfx-bench-text"></span>
         </div>
 
@@ -134,19 +145,21 @@
         <div class="gfx-grid" id="gfx-advanced"></div>
 
         <div class="gfx-actions">
-          <button type="button" class="gfx-btn-primary" id="gfx-apply">Apply Settings</button>
-          <button type="button" id="gfx-auto">Auto Detect</button>
+
           <button type="button" id="gfx-reset">Reset to Default</button>
           <button type="button" id="gfx-back">Back</button>
+          <button type="button" class="gfx-btn-primary" id="gfx-apply">Apply Settings</button>
         </div>
       </div>
     </div>
     <script src="assets/alpine.js"></script>
     <script src="assets/trees.js"></script>
+    <script src="assets/previews/trees.js"></script>
     <script src="vendor/engine.js"></script>
     <script src="js/pair.js"></script>
     <script src="js/game/config.js"></script>
     <script src="js/game/graphics.js"></script>
+    <script src="js/game/performance.js"></script>
     <script src="js/game/world.js"></script>
     <script src="js/game/assets.js"></script>
     <script src="js/game/effects.js"></script>
