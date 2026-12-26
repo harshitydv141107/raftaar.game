@@ -2,6 +2,8 @@
 
 A 3D browser racing game built with Three.js that runs on your desktop and can be controlled with your keyboard or wirelessly from your smartphone via QR code (touch or tilt controls).
 
+##game - link
+https://raftaargame2304.vercel.app/
 ## Features
 
 - **5 playable cars** — Hyper GT, Mister Beef, Fast Charger, Sputnik Sport, and Wings of Freedom (race against the other four opponents)

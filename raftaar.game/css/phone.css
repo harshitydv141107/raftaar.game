@@ -6,8 +6,21 @@ body {
   background: radial-gradient(ellipse at top right, #473225, #0d141d 65%);
   min-height: 100dvh;
 }
+.controller-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
 h2 {
-  margin: 0 0 8px;
+  margin: 0;
+}
+#fs-btn {
+  padding: 8px 13px;
+  font-size: 13px;
+  border-radius: 12px;
+  white-space: nowrap;
 }
 #join {
   display: flex;

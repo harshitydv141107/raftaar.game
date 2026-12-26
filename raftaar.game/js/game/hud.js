@@ -493,6 +493,37 @@
   $("begin").onclick = () => show("garage");
   $("pause").onclick = $("resume").onclick = togglePause;
 
+  // Desktop fullscreen toggle (menu + in-race HUD)
+  const fsButtons = [$("fs-btn-menu"), $("fs-btn-race")].filter(Boolean);
+  const getFullscreenEl = () =>
+    document.fullscreenElement || document.webkitFullscreenElement || null;
+  function syncFullscreenButtons() {
+    const active = Boolean(getFullscreenEl());
+    for (const btn of fsButtons) {
+      btn.textContent = active ? "🗗" : "⛶";
+      btn.setAttribute("aria-pressed", String(active));
+      btn.setAttribute("aria-label", active ? "Exit fullscreen" : "Enter fullscreen");
+    }
+  }
+  function toggleFullscreen() {
+    try {
+      if (getFullscreenEl()) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        const res = exit?.call(document);
+        if (res?.catch) res.catch(() => {});
+      } else {
+        const root = document.documentElement;
+        const req = root.requestFullscreen || root.webkitRequestFullscreen;
+        const res = req?.call(root);
+        if (res?.catch) res.catch(() => {});
+      }
+    } catch {}
+  }
+  for (const btn of fsButtons) btn.onclick = toggleFullscreen;
+  document.addEventListener("fullscreenchange", syncFullscreenButtons);
+  document.addEventListener("webkitfullscreenchange", syncFullscreenButtons);
+  syncFullscreenButtons();
+
   window.addEventListener("keydown", (e) => {
     if (e.code === "Escape" && !e.repeat) {
       if (!$("gfx-overlay").hidden) {

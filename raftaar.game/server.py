@@ -247,24 +247,27 @@ class RaceServer(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
-    use_https = '--https' in sys.argv
+    use_https = '--http' not in sys.argv
     ip = local_ip()
     with RaceHTTPServer(('0.0.0.0', 0), RaceServer) as server:
         scheme = 'http'
         if use_https:
-            cert, key = ensure_cert(ip)
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
-            server.socket = ctx.wrap_socket(server.socket, server_side=True)
-            scheme = 'https'
+            try:
+                cert, key = ensure_cert(ip)
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+                server.socket = ctx.wrap_socket(server.socket, server_side=True)
+                scheme = 'https'
+            except Exception as exc:
+                print('Warning: HTTPS unavailable (' + str(exc) + '). Falling back to HTTP (touch controls only).', flush=True)
         port = server.server_port
-        query = f'pin={PIN}&mode=local' if use_https else f'pin={PIN}'
+        query = f'pin={PIN}&mode=local' if scheme == 'https' else f'pin={PIN}'
         link = f'{scheme}://{ip}:{port}/phone.html?{query}'
         desktop = f'{scheme}://127.0.0.1:{port}/'
         print('Open on the computer:', desktop, flush=True)
         print('Phone on the same Wi-Fi:', link, flush=True)
-        if use_https:
-            print('Note: Self-signed cert -> tap Advanced -> Proceed on both computer and phone.', flush=True)
+        if scheme == 'https':
+            print('Note: Self-signed cert -> tap Advanced -> Proceed on both computer and phone (required for gyro/tilt).', flush=True)
         print('Keep this window open. Press Ctrl+C to stop.', flush=True)
         if sys.platform == 'darwin':
             subprocess.Popen(['open', desktop])

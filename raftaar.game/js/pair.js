@@ -77,7 +77,7 @@ async function pairPhone() {
   if (location.protocol === "file:") {
     status.textContent = "Keyboard ready";
     hint.textContent =
-      "For the phone QR code (+ tilt), run python3 server.py --https (or py server.py --https on Windows) in the raftaar.game folder and open the https://127.0.0.1:... address it prints. You can start with the keyboard now.";
+      "For the phone QR code + gyro/tilt controls, run python3 server.py (or py server.py on Windows) in the raftaar.game folder and open the https://127.0.0.1:... address it prints. You can start with the keyboard now.";
     return;
   }
 
@@ -221,8 +221,14 @@ function controller() {
   let tiltListening = false;
   let sensorTimeout = null;
 
+  const isLanHost =
+    /^(127\.0\.0\.1|localhost|::1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(
+      location.hostname,
+    ) || location.hostname.endsWith(".local");
   const local =
-    location.protocol === "http:" || params.get("mode") === "local";
+    location.protocol === "http:" ||
+    params.get("mode") === "local" ||
+    isLanHost;
   const prompt = (msg) => {
     message.textContent = msg;
     form.hidden = false;
@@ -360,6 +366,7 @@ function controller() {
     };
     if (!zero) {
       zero = sample;
+      clearTimeout(sensorTimeout);
       byId("tip").textContent =
         "Tilt active. Tip forward to boost. Tap Recenter after changing grip.";
     }
@@ -413,6 +420,41 @@ function controller() {
 
   pin.value = params.get("pin") || "";
   if (pin.value) connect();
+
+  const fsBtn = byId("fs-btn");
+  if (fsBtn) {
+    const getFs = () =>
+      document.fullscreenElement || document.webkitFullscreenElement || null;
+    const syncFs = () => {
+      const active = Boolean(getFs());
+      fsBtn.textContent = active ? "✕ Exit" : "⛶ Fullscreen";
+      fsBtn.setAttribute("aria-pressed", String(active));
+    };
+    const root = document.documentElement;
+    if (!root.requestFullscreen && !root.webkitRequestFullscreen) {
+      fsBtn.onclick = () => {
+        byId("tip").textContent =
+          "Fullscreen is restricted by this mobile browser. Add this page to your Home Screen for fullscreen.";
+      };
+    } else {
+      fsBtn.onclick = () => {
+        try {
+          if (getFs()) {
+            const exit = document.exitFullscreen || document.webkitExitFullscreen;
+            const res = exit?.call(document);
+            if (res?.catch) res.catch(() => {});
+          } else {
+            const req = root.requestFullscreen || root.webkitRequestFullscreen;
+            const res = req?.call(root);
+            if (res?.catch) res.catch(() => {});
+          }
+        } catch {}
+      };
+      document.addEventListener("fullscreenchange", syncFs);
+      document.addEventListener("webkitfullscreenchange", syncFs);
+      syncFs();
+    }
+  }
 }
 
 if (byId("join")) {
