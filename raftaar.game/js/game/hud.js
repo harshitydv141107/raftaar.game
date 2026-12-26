@@ -10,12 +10,14 @@
     scene,
     groups,
     WEATHER_MODES,
+    GRAPHICS_PRESETS,
     CARS,
     state,
     at,
     mapPoints,
     mapProject,
     setWeather,
+    applyGraphics,
     loadCar,
     createCar,
     renderThumbnail,
@@ -118,7 +120,13 @@
     });
     b.setAttribute("aria-pressed", g.visible);
   }
-  setWeather(state.weather);
+
+  for (const level of Object.keys(GRAPHICS_PRESETS)) {
+    option("graphics", level, level, () => applyGraphics(level));
+    option("graphics-pause", level, level, () => applyGraphics(level));
+  }
+
+  applyGraphics(state.graphics);
 
   CARS.forEach((name, i) => {
     const b = option("cars", name, i, () => selectCar(i));

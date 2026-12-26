@@ -10,7 +10,11 @@
 
   let ren;
   try {
-    ren = new T.WebGLRenderer({ antialias: true, alpha: true });
+    ren = new T.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: "high-performance",
+    });
   } catch {
     R.renderer = null;
     return;
@@ -18,16 +22,22 @@
 
   ren.domElement.id = "view";
   document.body.prepend(ren.domElement);
-  ren.setPixelRatio(Math.min(devicePixelRatio, 2));
   ren.shadowMap.enabled = true;
   ren.shadowMap.type = T.PCFSoftShadowMap;
   ren.toneMapping = T.ACESFilmicToneMapping;
-  ren.toneMappingExposure = 1.08;
+  ren.toneMappingExposure = 1.1;
 
   const scene = new T.Scene();
-  const cam = new T.PerspectiveCamera(55, 1, 0.12, 1300);
+  const cam = new T.PerspectiveCamera(55, 1, 0.12, 1600);
+  const trackedTextures = [];
+
+  function getPreset() {
+    return R.GRAPHICS_PRESETS[R.state.graphics] || R.GRAPHICS_PRESETS.High;
+  }
 
   function resize() {
+    const p = getPreset();
+    ren.setPixelRatio(Math.min(devicePixelRatio || 1, p.pixelRatio));
     ren.setSize(innerWidth, innerHeight);
     cam.aspect = innerWidth / innerHeight;
     cam.updateProjectionMatrix();
@@ -37,34 +47,35 @@
     }
   }
   addEventListener("resize", resize);
-  resize();
 
-  const hemi = new T.HemisphereLight(0xdceaff, 0x968472, 1.5);
+  const hemi = new T.HemisphereLight(0xdceaff, 0x8e7c6a, 1.5);
   const sun = new T.DirectionalLight(0xffebbd, 3);
-  scene.add(hemi, sun, sun.target);
+  const rim = new T.DirectionalLight(0x88b4ff, 0.55);
+  rim.position.set(42, 26, 48);
+  scene.add(hemi, sun, sun.target, rim);
 
-  const maxShadowSize = Math.min(4096, ren.capabilities.maxTextureSize || 2048);
+  const maxShadowCap = Math.min(4096, ren.capabilities.maxTextureSize || 2048);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(maxShadowSize, maxShadowSize);
+  sun.shadow.mapSize.set(Math.min(2048, maxShadowCap), Math.min(2048, maxShadowCap));
   Object.assign(sun.shadow.camera, {
-    left: -48,
-    right: 48,
-    top: 48,
-    bottom: -48,
+    left: -52,
+    right: 52,
+    top: 52,
+    bottom: -52,
     near: 0.3,
-    far: 185,
+    far: 200,
   });
   sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.normalBias = 0.028;
-  sun.shadow.bias = -0.00018;
-  sun.shadow.radius = 2.2;
+  sun.shadow.normalBias = 0.026;
+  sun.shadow.bias = -0.00016;
+  sun.shadow.radius = 2.0;
 
-  const head = new T.SpotLight(0xdaf1ff, 0, 100, 0.55, 0.54, 1);
+  const head = new T.SpotLight(0xdff3ff, 0, 125, 0.56, 0.58, 1);
   scene.add(head, head.target);
-  scene.fog = new T.Fog(0xb2bbcc, 45, 340);
+  scene.fog = new T.Fog(0xb2bbcc, 48, 380);
 
   const sky = new T.Mesh(
-    new T.SphereGeometry(800, 80, 36),
+    new T.SphereGeometry(950, 80, 36),
     new T.MeshBasicMaterial({
       side: T.BackSide,
       fog: false,
@@ -75,6 +86,38 @@
   sky.renderOrder = -10;
   scene.add(sky);
 
+  // Soft procedural radial glow texture for sun halo & car exhaust flares
+  function radialGlowTexture(stops) {
+    const c = document.createElement("canvas");
+    c.width = c.height = 256;
+    const ctx = c.getContext("2d");
+    const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+    for (const [offset, color] of stops) g.addColorStop(offset, color);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 256);
+    const tex = new T.CanvasTexture(c);
+    tex.colorSpace = T.SRGBColorSpace;
+    return tex;
+  }
+
+  const sunGlowMat = new T.SpriteMaterial({
+    map: radialGlowTexture([
+      [0.0, "rgba(255,250,235,0.95)"],
+      [0.14, "rgba(255,220,165,0.68)"],
+      [0.42, "rgba(255,155,90,0.22)"],
+      [1.0, "rgba(255,120,60,0.0)"],
+    ]),
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    transparent: true,
+    toneMapped: false,
+  });
+  const sunGlow = new T.Sprite(sunGlowMat);
+  sunGlow.scale.set(220, 220, 1);
+  sunGlow.renderOrder = -9;
+  scene.add(sunGlow);
+
   // Environment reflections (IBL)
   const pmrem = new T.PMREMGenerator(ren);
   pmrem.compileEquirectangularShader();
@@ -84,15 +127,28 @@
   let liveEnvRT = null;
   let lastEnvUpdate = -Infinity;
   let envDirty = true;
+  let activeCubeSize = 0;
+  let cubeRT = null;
+  let cubeCam = null;
+  const cubeType = ren.capabilities.isWebGL2
+    ? T.HalfFloatType
+    : T.UnsignedByteType;
 
-  const cubeType = ren.capabilities.isWebGL2 ? T.HalfFloatType : T.UnsignedByteType;
-  const cubeRT = new T.WebGLCubeRenderTarget(256, {
-    type: cubeType,
-    generateMipmaps: true,
-    minFilter: T.LinearMipmapLinearFilter,
-  });
-  const cubeCam = new T.CubeCamera(0.4, 900, cubeRT);
-  scene.add(cubeCam);
+  function ensureCubeCam(size) {
+    if (size <= 0) return;
+    if (cubeRT && activeCubeSize === size) return;
+    if (cubeCam) scene.remove(cubeCam);
+    if (cubeRT) cubeRT.dispose();
+    activeCubeSize = size;
+    cubeRT = new T.WebGLCubeRenderTarget(size, {
+      type: cubeType,
+      generateMipmaps: true,
+      minFilter: T.LinearMipmapLinearFilter,
+    });
+    cubeCam = new T.CubeCamera(0.4, 1050, cubeRT);
+    scene.add(cubeCam);
+    envDirty = true;
+  }
 
   if (window.alpine) {
     new T.TextureLoader().load(window.alpine, (tex) => {
@@ -114,9 +170,17 @@
   }
 
   function refreshLiveReflections(now, force = false) {
+    const p = getPreset();
     const body = R.state.body;
     if (!body || !sky.material.map) return;
-    const interval = R.state.page === "race" ? 900 : 2000;
+    if (!p.liveEnv || p.envSize <= 0) {
+      if (scene.environment !== (skyEnvRT ? skyEnvRT.texture : null)) {
+        scene.environment = skyEnvRT ? skyEnvRT.texture : null;
+      }
+      return;
+    }
+    ensureCubeCam(p.envSize);
+    const interval = R.state.page === "race" ? p.envInterval : Math.max(1500, p.envInterval * 2);
     if (!force && !envDirty && now - lastEnvUpdate < interval) return;
     lastEnvUpdate = now;
     envDirty = false;
@@ -126,7 +190,6 @@
     const prevSkyPos = sky.position.clone();
     const prevAutoShadow = ren.shadowMap.autoUpdate;
 
-    // Avoid self-reflection feedback loop & skip shadow map rebuild during capture
     body.visible = false;
     scene.environment = skyEnvRT ? skyEnvRT.texture : null;
     cubeCam.position.copy(body.position).setY(1.35);
@@ -165,6 +228,16 @@
     return mesh;
   }
 
+  function registerTexture(tex) {
+    trackedTextures.push(tex);
+    const p = getPreset();
+    tex.anisotropy = Math.min(
+      p.anisotropy,
+      ren.capabilities.getMaxAnisotropy(),
+    );
+    return tex;
+  }
+
   function texture(w, h, draw) {
     const canvas = document.createElement("canvas");
     canvas.width = w;
@@ -172,40 +245,64 @@
     draw(canvas.getContext("2d"), w, h);
     const tex = new T.CanvasTexture(canvas);
     tex.colorSpace = T.SRGBColorSpace;
-    tex.anisotropy = Math.min(8, ren.capabilities.getMaxAnisotropy());
     tex.wrapS = tex.wrapT = T.RepeatWrapping;
-    return tex;
+    return registerTexture(tex);
   }
 
-  function grit(base, grain) {
+  function grit(base, grain, lanes = true) {
     return texture(1024, 1024, (ctx, w, h) => {
       const pixels = ctx.createImageData(w, h);
       for (let i = 0; i < w * h; i++) {
         const noise = (Math.random() + Math.random() - 1) * grain;
+        const sparkle = lanes && Math.random() > 0.985 ? 24 : 0;
         for (let c = 0; c < 3; c++) {
-          pixels.data[4 * i + c] = Math.max(0, Math.min(255, base[c] + noise));
+          pixels.data[4 * i + c] = Math.max(
+            0,
+            Math.min(255, base[c] + noise + sparkle),
+          );
         }
         pixels.data[4 * i + 3] = 255;
       }
       ctx.putImageData(pixels, 0, 0);
-      for (let i = 0; i < 4500; i++) {
-        ctx.fillStyle = Math.random() > 0.5 ? "#0000000d" : "#ffffff09";
+      for (let i = 0; i < (lanes ? 5500 : 3200); i++) {
+        ctx.fillStyle = Math.random() > 0.5 ? "#00000010" : "#ffffff0b";
         ctx.fillRect(
           Math.random() * w,
           Math.random() * h,
           2 + Math.random() * 5,
-          Math.random() * 47,
+          Math.random() * (lanes ? 54 : 28),
         );
       }
-      for (const lane of [1 / 6, 0.5, 5 / 6]) {
-        for (const side of [-1, 1]) {
-          const x = w * lane + side * 48;
-          const g = ctx.createLinearGradient(x - 29, 0, x + 29, 0);
-          g.addColorStop(0, "#0000");
-          g.addColorStop(0.5, "#0002");
-          g.addColorStop(1, "#0000");
+      if (lanes) {
+        // Tire-worn dark racing grooves for realistic depth
+        for (const lane of [1 / 6, 0.5, 5 / 6]) {
+          for (const side of [-1, 1]) {
+            const x = w * lane + side * 48;
+            const g = ctx.createLinearGradient(x - 36, 0, x + 36, 0);
+            g.addColorStop(0, "#0000");
+            g.addColorStop(0.5, "#0003");
+            g.addColorStop(1, "#0000");
+            ctx.fillStyle = g;
+            ctx.fillRect(x - 36, 0, 72, h);
+          }
+        }
+      } else {
+        // Soft macro turf blotches to prevent visible flat tiling
+        for (let i = 0; i < 80; i++) {
+          const px = Math.random() * w;
+          const py = Math.random() * h;
+          const r = 40 + Math.random() * 140;
+          const g = ctx.createRadialGradient(px, py, 8, px, py, r);
+          const warm = Math.random() > 0.45;
+          g.addColorStop(
+            0,
+            warm ? "rgba(116,128,58,0.16)" : "rgba(42,60,28,0.18)",
+          );
+          g.addColorStop(1, "rgba(0,0,0,0)");
           ctx.fillStyle = g;
-          ctx.fillRect(x - 29, 0, 58, h);
+          ctx.beginPath();
+          ctx.arc(px, py, r, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
     });
@@ -215,28 +312,128 @@
     if (!R.WEATHER_MODES[n]) return;
     R.state.weather = n;
     R.state.flash = 0;
+    const p = getPreset();
     const [tint, fog, light, power, ambient, env, far] = R.WEATHER_MODES[n];
     sky.material.color.setHex(tint);
     scene.fog.color.setHex(fog);
-    scene.fog.far = far;
+    scene.fog.far = far * p.fogScale;
+    scene.fog.near = Math.min(48, scene.fog.far * 0.24);
     sun.color.setHex(light);
     sun.intensity = power;
     hemi.intensity = ambient;
-    scene.environmentIntensity = env;
+    rim.intensity = n === "Night" ? 0.42 : n === "Thunderstorm" ? 0.6 : 0.72;
+    rim.color.setHex(n === "Sunset" ? 0x7b96ff : n === "Night" ? 0x5c84d6 : 0xcbe2ff);
+    scene.environmentIntensity = env * p.envScale;
+
+    if (n === "Day") {
+      sunGlow.visible = true;
+      sunGlowMat.color.setHex(0xfff1cf);
+      sunGlowMat.opacity = 0.75;
+      sunGlow.scale.set(220, 220, 1);
+    } else if (n === "Sunset") {
+      sunGlow.visible = true;
+      sunGlowMat.color.setHex(0xff9d5c);
+      sunGlowMat.opacity = 0.95;
+      sunGlow.scale.set(320, 320, 1);
+    } else if (n === "Night") {
+      sunGlow.visible = true;
+      sunGlowMat.color.setHex(0x9fb8ff);
+      sunGlowMat.opacity = 0.32;
+      sunGlow.scale.set(130, 130, 1);
+    } else {
+      sunGlow.visible = false;
+    }
+
     const raining = n === "Thunderstorm";
     if (R.rain) R.rain.visible = raining;
     if (R.road) {
       R.road.roughnessMap = raining ? R.puddleMap : null;
-      R.road.roughness = raining ? 1.0 : 0.56;
-      R.road.metalness = raining ? 0.68 : 0.12;
-      R.road.envMapIntensity = raining ? 2.6 : 1.15;
+      R.road.roughness = raining ? 1.0 : 0.52;
+      R.road.metalness = raining ? 0.72 : 0.14;
+      R.road.bumpScale = raining ? 0.022 : 0.036;
+      R.road.envMapIntensity = (raining ? 2.8 : 1.3) * p.envScale;
       R.road.needsUpdate = true;
     }
-    if (R.towerMat) R.towerMat.emissiveIntensity = n === "Night" ? 1.75 : 0.08;
-    head.intensity = n === "Night" || raining ? 120 : 0;
+    if (R.towerMat) R.towerMat.emissiveIntensity = n === "Night" ? 1.95 : n === "Sunset" ? 0.45 : 0.1;
+    if (R.lamp) {
+      R.lamp.color.setHex(n === "Night" || raining ? 0xffe6a8 : 0xffd78e);
+    }
+    if (R.lampGlows) {
+      R.lampGlows.visible = n === "Night" || raining || n === "Sunset";
+    }
+    head.intensity = p.headlights && (n === "Night" || raining) ? 145 : 0;
     envDirty = true;
     R.state.needsRender = true;
     if (R.markOption) R.markOption("weather", n);
+  }
+
+  function applyGraphics(level) {
+    if (!R.GRAPHICS_PRESETS[level]) return;
+    R.state.graphics = level;
+    try {
+      localStorage.setItem("raftaar.graphics", level);
+    } catch {}
+    const p = getPreset();
+    const maxAniso = ren.capabilities.getMaxAnisotropy();
+
+    ren.toneMappingExposure = p.exposure;
+    ren.shadowMap.enabled = p.shadows;
+    sun.castShadow = p.shadows;
+    if (p.shadows) {
+      const nextSize = Math.min(p.shadowSize, maxShadowCap);
+      if (sun.shadow.mapSize.x !== nextSize) {
+        if (sun.shadow.map) {
+          sun.shadow.map.dispose();
+          sun.shadow.map = null;
+        }
+        sun.shadow.mapSize.set(nextSize, nextSize);
+        sun.shadow.camera.updateProjectionMatrix();
+      }
+      sun.shadow.radius = p.shadowRadius;
+    }
+    ren.shadowMap.needsUpdate = true;
+
+    for (const tex of trackedTextures) {
+      const target = Math.min(p.anisotropy, maxAniso);
+      if (tex.anisotropy !== target) {
+        tex.anisotropy = target;
+        tex.needsUpdate = true;
+      }
+    }
+
+    if (R.treeMeshes) {
+      for (const mesh of R.treeMeshes) {
+        const full = mesh.userData.fullCount || 0;
+        mesh.count = Math.max(1, Math.round(full * p.treeRatio));
+      }
+    }
+
+    if (R.rainGeo && R.maxRainCount) {
+      const count = Math.min(R.maxRainCount, p.rainCount);
+      R.rainGeo.setDrawRange(0, count * 2);
+    }
+
+    if (R.mountains) {
+      R.mountains.visible = p.mountains;
+    }
+
+    if (R.setCarQuality) R.setCarQuality(p);
+
+    if (p.liveEnv) {
+      ensureCubeCam(p.envSize);
+    } else if (skyEnvRT) {
+      scene.environment = skyEnvRT.texture;
+    }
+
+    envDirty = true;
+    resize();
+    setWeather(R.state.weather);
+
+    if (R.markOption) {
+      R.markOption("graphics", level);
+      if (R.$("graphics-pause")) R.markOption("graphics-pause", level);
+    }
+    R.state.needsRender = true;
   }
 
   R.renderer = ren;
@@ -244,17 +441,24 @@
   R.cam = cam;
   R.hemi = hemi;
   R.sun = sun;
+  R.rim = rim;
   R.head = head;
   R.sky = sky;
+  R.sunGlow = sunGlow;
+  R.sunGlowMat = sunGlowMat;
   R.resize = resize;
+  R.getPreset = getPreset;
   R.refreshLiveReflections = refreshLiveReflections;
   R.markEnvDirty = () => {
     envDirty = true;
   };
   R.mat = mat;
   R.add = add;
+  R.registerTexture = registerTexture;
   R.texture = texture;
   R.grit = grit;
+  R.radialGlowTexture = radialGlowTexture;
   R.setWeather = setWeather;
+  R.applyGraphics = applyGraphics;
   R.getSkyEnvTexture = () => (skyEnvRT ? skyEnvRT.texture : null);
 })();

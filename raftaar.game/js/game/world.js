@@ -4,7 +4,19 @@
   const R = window.Raftaar;
   if (!R || !R.renderer) return;
 
-  const { scene, mat, add, texture, grit, at, place, LEN, track } = R;
+  const {
+    scene,
+    mat,
+    add,
+    texture,
+    registerTexture,
+    grit,
+    radialGlowTexture,
+    at,
+    place,
+    LEN,
+    track,
+  } = R;
 
   const groups = {
     Janwar: new T.Group(),
@@ -13,19 +25,20 @@
   };
   Object.values(groups).forEach((g) => scene.add(g));
 
-  const asphalt = grit([78, 79, 84], 46);
-  const grass = grit([84, 98, 52], 56);
+  const asphalt = grit([72, 74, 80], 44, true);
+  const grass = grit([78, 94, 48], 50, false);
+  const gravel = grit([104, 100, 92], 42, false);
   const puddleMap = texture(1024, 1024, (ctx, w, h) => {
     ctx.fillStyle = "#5c5c5c";
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 65; i++) {
+    for (let i = 0; i < 80; i++) {
       const px = Math.random() * w;
       const py = Math.random() * h;
-      const rx = 26 + Math.random() * 110;
-      const ry = 48 + Math.random() * 190;
+      const rx = 24 + Math.random() * 110;
+      const ry = 46 + Math.random() * 195;
       const g = ctx.createRadialGradient(px, py, 6, px, py, Math.max(rx, ry));
-      g.addColorStop(0, "#0a0a0a");
-      g.addColorStop(0.55, "#161616cc");
+      g.addColorStop(0, "#050505");
+      g.addColorStop(0.55, "#141414cc");
       g.addColorStop(1, "#5c5c5c00");
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -33,25 +46,107 @@
       ctx.fill();
     }
   });
-  grass.repeat.set(95, 95);
+  grass.repeat.set(82, 82);
+  gravel.repeat.set(1, 3);
 
   const road = mat(0xffffff, {
     map: asphalt,
     bumpMap: asphalt,
-    bumpScale: 0.028,
-    roughness: 0.54,
-    metalness: 0.12,
-    envMapIntensity: 1.2,
+    bumpScale: 0.036,
+    roughness: 0.52,
+    metalness: 0.14,
+    envMapIntensity: 1.3,
+  });
+
+  const shoulderMat = mat(0xffffff, {
+    map: gravel,
+    bumpMap: gravel,
+    bumpScale: 0.024,
+    roughness: 0.94,
+    metalness: 0.02,
   });
 
   const ground = add(
-    new T.PlaneGeometry(1800, 1800).rotateX(-Math.PI / 2),
-    mat(0xffffff, { map: grass, roughness: 1 }),
+    new T.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2),
+    mat(0xffffff, { map: grass, roughness: 0.98, metalness: 0.0 }),
     150,
-    -0.07,
+    -0.075,
     -60,
   );
   ground.castShadow = false;
+
+  // Distant alpine mountain ring surrounding the circuit horizon
+  function buildMountainRing() {
+    const group = new T.Group();
+    const segs = 120;
+    const innerR = 540;
+    const outerR = 900;
+    const positions = [];
+    const colors = [];
+    const indices = [];
+    const lowCol = new T.Color(0x3a4858);
+    const midCol = new T.Color(0x566474);
+    const snowCol = new T.Color(0xdce5ee);
+    const tmpCol = new T.Color();
+    const cx = 165;
+    const cz = -70;
+
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const ridge =
+        Math.sin(a * 5 + 0.4) * 32 +
+        Math.sin(a * 11 + 1.7) * 20 +
+        Math.cos(a * 19 + 0.9) * 11 +
+        Math.sin(a * 31) * 6;
+      const h = Math.max(22, 68 + ridge);
+      const rPeak = innerR + 120 + Math.sin(a * 7) * 35;
+
+      // Inner skirt
+      positions.push(cx + Math.cos(a) * innerR, -4, cz + Math.sin(a) * innerR);
+      colors.push(lowCol.r, lowCol.g, lowCol.b);
+
+      // Peak
+      positions.push(cx + Math.cos(a) * rPeak, h, cz + Math.sin(a) * rPeak);
+      if (h > 88) {
+        tmpCol.copy(midCol).lerp(snowCol, Math.min(1, (h - 88) / 28));
+      } else {
+        tmpCol.copy(lowCol).lerp(midCol, (h - 22) / 66);
+      }
+      colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+
+      // Outer slope
+      positions.push(cx + Math.cos(a) * outerR, -8, cz + Math.sin(a) * outerR);
+      colors.push(lowCol.r * 0.85, lowCol.g * 0.85, lowCol.b * 0.9);
+    }
+
+    for (let i = 0; i < segs; i++) {
+      const a = i * 3;
+      const b = (i + 1) * 3;
+      indices.push(a, a + 1, b, b, a + 1, b + 1);
+      indices.push(a + 1, a + 2, b + 1, b + 1, a + 2, b + 2);
+    }
+
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mesh = new T.Mesh(
+      geo,
+      new T.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.95,
+        metalness: 0.0,
+        flatShading: true,
+      }),
+    );
+    mesh.receiveShadow = false;
+    mesh.castShadow = false;
+    group.add(mesh);
+    scene.add(group);
+    return group;
+  }
+  const mountains = buildMountainRing();
 
   function strip(left, right, height, material, dash = 0) {
     const vertices = [];
@@ -81,19 +176,21 @@
   }
 
   strip(-12, 12, 0, road);
-  const white = mat(0xf2ede0);
-  const red = mat(0xc53118);
-  const steel = mat(0xbfc7cf, {
-    metalness: 0.86,
-    roughness: 0.2,
-    envMapIntensity: 1.9,
+  const white = mat(0xf4efe3, { roughness: 0.42, metalness: 0.05 });
+  const red = mat(0xd13318, { roughness: 0.36, metalness: 0.08 });
+  const steel = mat(0xc7d0d9, {
+    metalness: 0.88,
+    roughness: 0.18,
+    envMapIntensity: 2.0,
   });
 
   for (const s of [-1, 1]) {
+    // Track gravel shoulder apron outside curbs
+    strip(s * 12.42, s * 14.3, -0.025, shoulderMat);
     strip(s * 4 - 0.08, s * 4 + 0.08, 0.016, white, 11);
     strip(s * 11.44 - 0.105, s * 11.44 + 0.105, 0.02, white);
     strip(s * 12.04 - 0.39, s * 12.04 + 0.39, 0.028, white);
-    strip(s * 12.04 - 0.39, s * 12.04 + 0.39, 0.031, red, 4);
+    strip(s * 12.04 - 0.39, s * 12.04 + 0.39, 0.032, red, 4);
   }
 
   function instances(geometry, material, items, parent = scene) {
@@ -109,6 +206,7 @@
       if (color) mesh.setColorAt(i, new T.Color(color));
     });
     mesh.castShadow = mesh.receiveShadow = true;
+    mesh.userData.fullCount = items.length;
     parent.add(mesh);
     return mesh;
   }
@@ -116,36 +214,44 @@
   const cube = new T.BoxGeometry();
   const rails = [];
   const posts = [];
-  const treeSpots = [[], [], [], []];
+  const treeFront = [[], [], [], []];
+  const treeMid = [[], [], [], []];
+  const treeDeep = [[], [], [], []];
   const lights = [];
+  const lampGlowPositions = [];
   const towers = [];
   const edges = [];
-  const lamp = new T.MeshBasicMaterial({ color: 0xffe0a3 });
+  const lamp = new T.MeshBasicMaterial({ color: 0xffe0a3, toneMapped: false });
 
   const windows = texture(256, 512, (ctx) => {
-    ctx.fillStyle = "#3f5060";
+    ctx.fillStyle = "#3a4b5c";
     ctx.fillRect(0, 0, 256, 512);
     for (let y = 0; y < 512; y += 20) {
       for (let x = 0; x < 256; x += 16) {
-        ctx.fillStyle = Math.random() < 0.24 ? "#ffdfa1" : "#203445";
+        ctx.fillStyle =
+          Math.random() < 0.28
+            ? Math.random() < 0.3
+              ? "#c7e7ff"
+              : "#ffdfa1"
+            : "#1c2e3f";
         ctx.fillRect(x + 2, y + 3, 11, 11);
       }
     }
   });
 
-  function pushTree(d, offset, minScaleMul = 1, maxScaleMul = 1.08) {
+  function pushTree(bucket, d, offset, minScaleMul = 1, maxScaleMul = 1.08) {
     const p = at(d, offset).p;
-    const species = Math.floor(Math.random() * treeSpots.length);
+    const species = Math.floor(Math.random() * bucket.length);
     const scaleRange = [
-      [10.5, 5.5], // Walnut_L (wide autumn)
-      [14.0, 7.5], // Bottom_T (tall forest)
-      [11.0, 6.0], // Bark___S (conical spruce)
-      [13.0, 7.0], // Bark___0 (tiered evergreen/gold)
+      [10.5, 5.5], // Walnut_L
+      [14.0, 7.5], // Bottom_T
+      [11.0, 6.0], // Bark___S
+      [13.0, 7.0], // Bark___0
     ][species];
     const mul = minScaleMul + Math.random() * (maxScaleMul - minScaleMul);
     const h = (scaleRange[0] + Math.random() * scaleRange[1]) * mul;
     const shade = 0.82 + Math.random() * 0.28;
-    treeSpots[species].push([
+    bucket[species].push([
       p.clone().setY(-0.08),
       h * (0.93 + Math.random() * 0.16),
       h,
@@ -178,14 +284,25 @@
       posts.push([a.clone().setY(0.43), 0.15, 0.86, 0.15, yaw]);
       if (i % 2 === 0) edges.push([a.clone().setY(0.94), 0.15, 0.13, 0.25, yaw]);
       if (i % 8 === 0) {
-        const p = at(d, s * 14).p;
-        posts.push([p.clone().setY(4), 0.14, 8, 0.14, yaw]);
-        lights.push([p.clone().setY(8), 1.8, 0.15, 0.5, yaw]);
+        const p = at(d, s * 14.1).p;
+        const arm = at(d, s * 13.1).p;
+        posts.push([p.clone().setY(4.2), 0.16, 8.4, 0.16, yaw]);
+        posts.push([
+          p.clone().lerp(arm, 0.5).setY(8.35),
+          1.15,
+          0.14,
+          0.16,
+          yaw,
+        ]);
+        const lampPos = arm.clone().setY(8.22);
+        lights.push([lampPos, 1.35, 0.18, 0.52, yaw]);
+        lampGlowPositions.push(lampPos);
       }
       const nearGate = d < 14 || d > LEN - 14;
       if (!nearGate) {
         if (i % 2 === 0) {
           pushTree(
+            treeFront,
             d + (Math.random() - 0.5) * 3.2,
             s * (18.5 + Math.random() * 8.5),
             0.9,
@@ -194,6 +311,7 @@
         }
         if (i % 2 === 1) {
           pushTree(
+            treeMid,
             d + (Math.random() - 0.5) * 4.5,
             s * (27 + Math.random() * 14),
             1.0,
@@ -202,6 +320,7 @@
         }
         if (i % 3 === 0 && (s === -1 || i % 13 > 2)) {
           pushTree(
+            treeDeep,
             d + (Math.random() - 0.5) * 6,
             s * (42 + Math.random() * 24),
             1.12,
@@ -210,8 +329,8 @@
         }
       }
       if (i % 13 === 0 && s === 1) {
-        const h = 9 + Math.random() * 26;
-        towers.push([at(d, s * 46).p.setY(h / 2), 12, h, 11, yaw]);
+        const h = 11 + Math.random() * 28;
+        towers.push([at(d, s * 46).p.setY(h / 2), 12.5, h, 11.5, yaw]);
       }
     }
   }
@@ -221,12 +340,40 @@
   instances(cube, lamp, lights);
   instances(cube, lamp, edges);
 
+  // Soft additive halo billboards under each trackside lamp for night/sunset mood
+  const lampGlowGroup = new T.Group();
+  const lampGlowTex = radialGlowTexture([
+    [0.0, "rgba(255,232,175,0.95)"],
+    [0.35, "rgba(255,190,115,0.32)"],
+    [1.0, "rgba(255,150,70,0.0)"],
+  ]);
+  const lampGlowMat = new T.SpriteMaterial({
+    map: lampGlowTex,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    transparent: true,
+    toneMapped: false,
+  });
+  for (const pos of lampGlowPositions) {
+    const sp = new T.Sprite(lampGlowMat);
+    sp.position.copy(pos).add(new T.Vector3(0, -0.2, 0));
+    sp.scale.set(5.4, 5.4, 1);
+    lampGlowGroup.add(sp);
+  }
+  scene.add(lampGlowGroup);
+
+  const treeMeshes = [];
   if (Array.isArray(window.TREES)) {
     const texLoader = new T.TextureLoader();
-    const maxAniso = Math.min(8, R.renderer.capabilities.getMaxAnisotropy());
     window.TREES.forEach((def, idx) => {
-      const items = treeSpots[idx];
-      if (!items || !items.length) return;
+      // Order front row first, then mid, then deep so graphics density scaling
+      // cleanly trims distant trees instead of leaving gaps beside the road.
+      const items = [
+        ...treeFront[idx],
+        ...treeMid[idx],
+        ...treeDeep[idx],
+      ];
+      if (!items.length) return;
       const geo = new T.BufferGeometry();
       const posBuf = R.decodeB64Bytes(def.pos).buffer;
       const uvBuf = R.decodeB64Bytes(def.uv).buffer;
@@ -244,13 +391,13 @@
       const tex = texLoader.load(def.tex);
       tex.colorSpace = T.SRGBColorSpace;
       tex.flipY = false;
-      tex.anisotropy = maxAniso;
       tex.wrapS = tex.wrapT = T.ClampToEdgeWrapping;
+      registerTexture(tex);
       const treeMat = new T.MeshStandardMaterial({
         map: tex,
         alphaTest: 0.42,
         side: T.DoubleSide,
-        roughness: 0.88,
+        roughness: 0.86,
         metalness: 0.0,
       });
       const mesh = instances(geo, treeMat, items, groups.Ped);
@@ -261,6 +408,7 @@
           map: tex,
           alphaTest: 0.42,
         });
+        treeMeshes.push(mesh);
       }
     });
   }
@@ -269,41 +417,44 @@
     map: windows,
     emissiveMap: windows,
     emissive: 0xffffff,
-    metalness: 0.72,
-    roughness: 0.2,
-    envMapIntensity: 2.0,
+    metalness: 0.76,
+    roughness: 0.18,
+    envMapIntensity: 2.1,
   });
   instances(cube, towerMat, towers, groups.Buildings);
 
-  // Start / finish gantry
+  // Start / finish truss gantry
   const gate = new T.Group();
   scene.add(gate);
   place(gate, 0, 0);
   for (const side of [-13, 13]) {
-    add(new T.BoxGeometry(0.48, 7, 0.6), steel, side, 3.5, 0, gate);
+    add(new T.BoxGeometry(0.55, 7.6, 0.72), steel, side, 3.8, 0, gate);
+    add(new T.BoxGeometry(1.1, 0.4, 1.3), mat(0x28303a), side, 0.2, 0, gate);
   }
+  add(new T.BoxGeometry(27.1, 0.22, 0.82), steel, 0, 8.12, 0, gate);
   const banner = texture(2048, 160, (ctx) => {
-    ctx.fillStyle = "#10161c";
+    ctx.fillStyle = "#0e141b";
     ctx.fillRect(0, 0, 2048, 160);
     ctx.fillStyle = "#ff662b";
-    ctx.fillRect(0, 145, 2048, 15);
-    ctx.font = "italic 900 114px Arial";
+    ctx.fillRect(0, 144, 2048, 16);
+    ctx.fillRect(0, 0, 2048, 10);
+    ctx.font = "italic 900 112px Arial";
     ctx.textAlign = "center";
     ctx.fillStyle = "white";
-    ctx.fillText("RAFTAAR", 1024, 111);
+    ctx.fillText("RAFTAAR", 1024, 112);
     for (const x of [0, 1672]) {
       for (let i = 0; i < 8; i++) {
         for (let j = 0; j < 3; j++) {
-          if ((i + j) % 2 === 0) ctx.fillRect(x + i * 47, j * 47, 47, 47);
+          if ((i + j) % 2 === 0) ctx.fillRect(x + i * 47, 10 + j * 44, 47, 44);
         }
       }
     }
   });
   add(
-    new T.BoxGeometry(26.5, 2, 0.55),
-    new T.MeshBasicMaterial({ map: banner }),
+    new T.BoxGeometry(26.6, 2, 0.56),
+    new T.MeshBasicMaterial({ map: banner, toneMapped: false }),
     0,
-    7,
+    7.05,
     0,
     gate,
   );
@@ -317,7 +468,7 @@
   flag.repeat.set(16, 1);
   add(
     new T.PlaneGeometry(23, 1.44).rotateX(-Math.PI / 2),
-    mat(0xffffff, { map: flag }),
+    mat(0xffffff, { map: flag, roughness: 0.45 }),
     0,
     0.025,
     0,
@@ -371,9 +522,17 @@
       [0.18, 1.6],
       [0, 1.6],
     ].map((p) => new T.Vector2(...p)),
-    14,
+    16,
   );
-  const blue = mat(0x22d3ee, { emissive: 0x1199aa, metalness: 0.8 });
+  const blue = new T.MeshPhysicalMaterial({
+    color: 0x22d3ee,
+    emissive: 0x0ea5b8,
+    emissiveIntensity: 0.75,
+    metalness: 0.75,
+    roughness: 0.18,
+    clearcoat: 1.0,
+    envMapIntensity: 1.8,
+  });
   const cans = Array.from({ length: R.CONSTANTS.NITRO_COUNT }, () => {
     const m = add(bg, blue, 0, 0.4, 0);
     add(new T.CylinderGeometry(0.22, 0.22, 0.2), lamp, 0, 1.7, 0, m);
@@ -381,13 +540,14 @@
     return { m, d: 0, x: 0, lap: -1, shownLap: -1 };
   });
 
-  // Rain particle lines
-  const rainPoints = new Float32Array(6 * 1600);
+  // Scalable rain lines (max 2400 streaks; drawRange controls density live)
+  const MAX_RAIN = 2400;
+  const rainPoints = new Float32Array(6 * MAX_RAIN);
   for (let i = 0; i < rainPoints.length; i += 6) {
-    const x = Math.random() * 55 - 27;
-    const y = Math.random() * 24;
-    const z = Math.random() * 55 - 27;
-    rainPoints.set([x, y, z, x + 0.09, y - 0.82, z - 0.11], i);
+    const x = Math.random() * 58 - 29;
+    const y = Math.random() * 26;
+    const z = Math.random() * 58 - 29;
+    rainPoints.set([x, y, z, x + 0.1, y - 0.9, z - 0.12], i);
   }
   const rg = new T.BufferGeometry();
   rg.setAttribute("position", new T.BufferAttribute(rainPoints, 3));
@@ -396,7 +556,7 @@
     new T.LineBasicMaterial({
       color: 0xdeeaff,
       transparent: true,
-      opacity: 0.39,
+      opacity: 0.44,
     }),
   );
   scene.add(rain);
@@ -433,11 +593,15 @@
   R.puddleMap = puddleMap;
   R.towerMat = towerMat;
   R.lamp = lamp;
+  R.lampGlows = lampGlowGroup;
+  R.treeMeshes = treeMeshes;
+  R.mountains = mountains;
   R.zoo = zoo;
   R.cans = cans;
   R.rain = rain;
   R.rainPoints = rainPoints;
   R.rainGeo = rg;
+  R.maxRainCount = MAX_RAIN;
   R.mapPoints = mapPoints;
   R.mapProject = mapProject;
 })();

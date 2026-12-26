@@ -4,8 +4,18 @@
   const R = window.Raftaar;
   if (!R || !R.renderer) return;
 
-  const { scene, renderer, texture, add, CARS, showNotice } = R;
+  const { scene, renderer, texture, radialGlowTexture, add, CARS, showNotice } = R;
   const cache = [];
+  const paintMaterials = [];
+
+  function setCarQuality(preset) {
+    const cc = preset.shadows ? 1.0 : 0.45;
+    for (const m of paintMaterials) {
+      m.clearcoat = cc;
+      m.envMapIntensity = (m.userData.baseEnv || 2.1) * preset.envScale;
+      m.needsUpdate = true;
+    }
+  }
 
   function fit(o, i) {
     o.updateMatrixWorld(true);
@@ -35,6 +45,8 @@
             clearcoatRoughness: 0.03,
             envMapIntensity: 2.6,
           });
+          n.material.userData.baseEnv = 2.6;
+          paintMaterials.push(n.material);
         } else if (!isDarkTrim) {
           n.material = new T.MeshPhysicalMaterial({
             color: old.color ? old.color.clone() : 0xffffff,
@@ -48,6 +60,8 @@
             reflectivity: 1.0,
             envMapIntensity: 2.2,
           });
+          n.material.userData.baseEnv = 2.2;
+          paintMaterials.push(n.material);
         } else {
           old.roughness = 0.55;
           old.metalness = 0.25;
@@ -64,6 +78,8 @@
           clearcoatRoughness: 0.05,
           envMapIntensity: 2.1,
         });
+        n.material.userData.baseEnv = 2.1;
+        paintMaterials.push(n.material);
       } else if (i === 4) {
         n.geometry.computeVertexNormals();
         n.material = new T.MeshPhysicalMaterial({
@@ -76,6 +92,8 @@
           envMapIntensity: 2.4,
           side: T.DoubleSide,
         });
+        n.material.userData.baseEnv = 2.4;
+        paintMaterials.push(n.material);
       }
     });
 
@@ -139,6 +157,30 @@
     ctx.fillRect(0, 0, 256, 256);
   });
 
+  const tailGlowTex = radialGlowTexture([
+    [0.0, "rgba(255,45,35,0.95)"],
+    [0.35, "rgba(255,20,15,0.45)"],
+    [1.0, "rgba(180,0,0,0.0)"],
+  ]);
+  const tailGlowMat = new T.SpriteMaterial({
+    map: tailGlowTex,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    transparent: true,
+    toneMapped: false,
+  });
+  const flameGeo = new T.ConeGeometry(0.16, 1.5, 10);
+  flameGeo.rotateX(Math.PI / 2);
+  flameGeo.translate(0, 0, 0.75);
+  const flameMat = new T.MeshBasicMaterial({
+    color: 0x3ef2ff,
+    transparent: true,
+    opacity: 0.9,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+
   function createCar(i) {
     const g = new T.Group();
     scene.add(g);
@@ -155,10 +197,34 @@
       g,
     );
     shadow.castShadow = false;
+
+    const tailGroup = new T.Group();
+    for (const sx of [-0.68, 0.68]) {
+      const sp = new T.Sprite(tailGlowMat);
+      sp.position.set(sx, 0.8, 2.52);
+      sp.scale.set(0.95, 0.52, 1);
+      tailGroup.add(sp);
+    }
+    tailGroup.visible = false;
+    g.add(tailGroup);
+
+    const flameGroup = new T.Group();
+    for (const sx of [-0.42, 0.42]) {
+      const f = new T.Mesh(flameGeo, flameMat);
+      f.position.set(sx, 0.4, 2.48);
+      flameGroup.add(f);
+    }
+    flameGroup.visible = false;
+    g.add(flameGroup);
+
+    g.userData.tails = tailGroup;
+    g.userData.flames = flameGroup;
+
     loadCar(i)
       .then((model) => {
         if (!g.parent) return;
         g.add(model.clone());
+        if (R.getPreset) setCarQuality(R.getPreset());
         R.markEnvDirty();
         R.state.needsRender = true;
       })
@@ -248,4 +314,5 @@
   R.loadCar = loadCar;
   R.createCar = createCar;
   R.renderThumbnail = renderThumbnail;
+  R.setCarQuality = setCarQuality;
 })();

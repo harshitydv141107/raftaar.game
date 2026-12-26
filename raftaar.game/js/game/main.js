@@ -19,6 +19,7 @@
     renderer,
     hemi,
     sun,
+    sunGlow,
     head,
     sky,
     cans,
@@ -26,12 +27,14 @@
     rain,
     rainPoints,
     rainGeo,
+    maxRainCount,
     state,
     keys,
     show,
     updateHUD,
     createCar,
     refreshLiveReflections,
+    getPreset,
     initAudio,
     setEngine,
     beep,
@@ -499,6 +502,8 @@
   }
 
   let previous = performance.now();
+  const sunOffset = new T.Vector3();
+  const sunDir = new T.Vector3();
 
   function frame(now) {
     requestAnimationFrame(frame);
@@ -520,15 +525,41 @@
     }
 
     const racing = state.page === "race";
+    const preset = getPreset();
     const d = racing ? state.me.d : 33;
     const x = racing ? state.me.x : 0;
     const body = state.body;
     if (!body) return;
 
     place(body, d, x, racing ? state.steer * 0.16 - state.me.wobble : 0);
+    const lowLight =
+      state.weather === "Night" ||
+      state.weather === "Thunderstorm" ||
+      state.weather === "Sunset";
+    const braking =
+      racing && (keys.has("ArrowDown") || keys.has("KeyS"));
+    if (body.userData.tails) {
+      body.userData.tails.visible = lowLight || braking;
+      const tailScale = braking ? 1.4 : 1.0;
+      body.userData.tails.children.forEach((sp) =>
+        sp.scale.set(0.95 * tailScale, 0.52 * tailScale, 1),
+      );
+    }
+    if (body.userData.flames) {
+      const boosting = racing && state.me.boost;
+      body.userData.flames.visible = boosting;
+      if (boosting) {
+        const flicker = 0.85 + Math.random() * 0.5;
+        body.userData.flames.children.forEach((f) =>
+          f.scale.set(1, 1, flicker),
+        );
+      }
+    }
     for (const o of state.opponents) {
       o.m.visible = racing && o.finish === Infinity;
       if (!o.m.visible) continue;
+      if (o.m.userData.tails) o.m.userData.tails.visible = lowLight;
+      if (o.m.userData.flames) o.m.userData.flames.visible = false;
       if (o.crashTimer > 0) {
         const q = at(o.d + o.crashD, o.crashX);
         o.m.position.set(q.p.x, q.p.y + o.crashY, q.p.z);
@@ -565,8 +596,9 @@
     }
 
     const pos = body.position;
+    const animalDistSq = preset.animalDist * preset.animalDist;
     for (const a of zoo) {
-      a.visible = a.position.distanceToSquared(pos) < 110 * 110;
+      a.visible = a.position.distanceToSquared(pos) < animalDistSq;
       if (a.visible) {
         a.head.position.y = 1.9 + Math.sin(now / 500 + a.position.x) * 0.15;
       }
@@ -575,22 +607,24 @@
     head.position.copy(at(d + 2, x).p).setY(1.45);
     head.target.position.copy(at(d + 25, x).p);
     sun.target.position.copy(pos);
-    sun.position
-      .copy(pos)
-      .add(new T.Vector3(-34, state.weather === "Sunset" ? 19 : 46, -42));
+    const sunY = state.weather === "Sunset" ? 19 : 46;
+    sunOffset.set(-34, sunY, -42);
+    sun.position.copy(pos).add(sunOffset);
     refreshLiveReflections(now);
 
     if (rain.visible) {
       rain.position.copy(pos);
-      for (let i = 1; i < rainPoints.length; i += 6) {
+      const activeRain = Math.min(maxRainCount, preset.rainCount);
+      for (let i = 1; i < activeRain * 6; i += 6) {
         rainPoints[i] -= dt * 31;
-        if (rainPoints[i] < 0) rainPoints[i] += 24;
-        rainPoints[i + 3] = rainPoints[i] - 0.82;
+        if (rainPoints[i] < 0) rainPoints[i] += 26;
+        rainPoints[i + 3] = rainPoints[i] - 0.9;
       }
       rainGeo.attributes.position.needsUpdate = true;
       if (Math.random() < dt / 7) state.flash = 0.16;
       state.flash = Math.max(0, state.flash - dt);
       hemi.intensity = R.WEATHER_MODES[state.weather][4] + state.flash * 10;
+      sun.intensity = R.WEATHER_MODES[state.weather][3] + state.flash * 16;
     }
 
     if (cam.view?.enabled) cam.clearViewOffset();
@@ -599,6 +633,9 @@
       state.cameraX += (x - state.cameraX) * (1 - Math.exp(-dt * 8));
       cam.position.copy(at(d - 8.6, state.cameraX * 0.9).p).setY(3.05);
       cam.lookAt(at(d + 11, state.cameraX * 0.9).p.setY(0.88));
+      if (preset.cameraRoll > 0) {
+        cam.rotateZ(-state.steer * preset.cameraRoll * Math.min(1, state.me.s / 28));
+      }
       if (state.shake > 0.001) {
         const amt = state.shake * 0.95;
         cam.position.x += (Math.random() - 0.5) * amt;
@@ -635,6 +672,10 @@
 
     cam.updateProjectionMatrix();
     sky.position.copy(cam.position);
+    if (sunGlow.visible) {
+      sunDir.copy(sunOffset).normalize().multiplyScalar(780);
+      sunGlow.position.copy(cam.position).add(sunDir);
+    }
     state.needsRender = false;
     renderer.render(scene, cam);
   }
@@ -645,6 +686,7 @@
     page: state.page,
     elapsed: state.elapsed,
     wx: state.weather,
+    graphics: state.graphics,
     LAPS: state.lapsTarget,
     LEN,
     me: state.me ? { ...state.me } : null,

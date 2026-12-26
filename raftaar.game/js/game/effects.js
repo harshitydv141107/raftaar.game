@@ -157,7 +157,9 @@
   }
 
   function spawnSparks(pos, count = 16, speed = 14) {
-    for (let i = 0; i < count; i++) {
+    const scale = R.getPreset ? R.getPreset().fxScale : 1;
+    const n = Math.max(1, Math.round(count * scale));
+    for (let i = 0; i < n; i++) {
       const idx = sparkCursor;
       const sp = sparkData[idx];
       sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
@@ -180,7 +182,9 @@
   }
 
   function spawnSmoke(pos, count = 6, scale = 1.2) {
-    for (let i = 0; i < count; i++) {
+    const fxScale = R.getPreset ? R.getPreset().fxScale : 1;
+    const n = Math.max(1, Math.round(count * fxScale));
+    for (let i = 0; i < n; i++) {
       const sm = smokeData[smokeCursor];
       smokeCursor = (smokeCursor + 1) % MAX_SMOKE;
       sm.life = sm.maxLife = 0.65 + Math.random() * 0.6;

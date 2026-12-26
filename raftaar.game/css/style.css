@@ -225,11 +225,20 @@ button[aria-pressed="true"] {
   height: 34px;
   border-radius: 10px;
 }
-#props {
-  font-size: 14px;
+#props,
+#graphics,
+#graphics-pause {
+  font-size: 13px;
+}
+#graphics button,
+#graphics-pause button {
+  padding: 11px 4px;
+}
+#paused .panel h3 {
+  margin-top: 6px;
 }
 #climate h3 {
-  margin-top: 20px;
+  margin-top: 18px;
 }
 .panel,
 #top,
