@@ -3,11 +3,12 @@ RAFTAAR — THE RACING GAME
 Extract the entire folder before opening the game. Use a browser with WebGL 2.
 
 KEYBOARD
-Open index.html in Chrome. Pick a lap count, car and weather. On Connect phone,
-press Start race to play with the keyboard. The game accelerates automatically.
-Steer with A / D or the left and right arrows. Hold S or down to brake.
-Collect five cyan bottles, then press Space or up for boost. Escape pauses.
-Race against four opponents. Replay keeps the same configuration.
+Open index.html in Chrome. Pick a lap count, car, weather and graphics preset
+(Low, Normal, High or Ultra; also adjustable from the Pause menu). On Connect
+phone, press Start race to play with the keyboard. The game accelerates
+automatically. Steer with A / D or the left and right arrows. Hold S or down
+to brake. Collect five cyan bottles, then press Space or up for boost. Escape
+pauses. Race against four opponents. Replay keeps the same configuration.
 
 PHONE ON THE SAME WI-FI
 On Mac, run Start-Mac.command with Python 3 installed. Alternatively, open
