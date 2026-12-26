@@ -157,7 +157,7 @@
   }
 
   function spawnSparks(pos, count = 16, speed = 14) {
-    const scale = R.getPreset ? R.getPreset().fxScale : 1;
+    const scale = R.getActiveTuning ? R.getActiveTuning().particle.fxScale : 1;
     const n = Math.max(1, Math.round(count * scale));
     for (let i = 0; i < n; i++) {
       const idx = sparkCursor;
@@ -182,7 +182,7 @@
   }
 
   function spawnSmoke(pos, count = 6, scale = 1.2) {
-    const fxScale = R.getPreset ? R.getPreset().fxScale : 1;
+    const fxScale = R.getActiveTuning ? R.getActiveTuning().particle.fxScale : 1;
     const n = Math.max(1, Math.round(count * fxScale));
     for (let i = 0; i < n; i++) {
       const sm = smokeData[smokeCursor];
@@ -201,6 +201,26 @@
       );
       sm.s = scale * (0.7 + Math.random() * 0.7);
     }
+  }
+
+  function spawnDust(pos, scale = 0.65) {
+    const pt = R.getActiveTuning ? R.getActiveTuning().particle : null;
+    if (pt && !pt.dust) return;
+    const sm = smokeData[smokeCursor];
+    smokeCursor = (smokeCursor + 1) % MAX_SMOKE;
+    sm.life = sm.maxLife = 0.38 + Math.random() * 0.28;
+    scratchOffset.set(
+      (Math.random() - 0.5) * 0.45,
+      0.18 + Math.random() * 0.16,
+      (Math.random() - 0.5) * 0.45,
+    );
+    sm.p.copy(pos).add(scratchOffset);
+    sm.v.set(
+      (Math.random() - 0.5) * 1.8,
+      0.9 + Math.random() * 1.2,
+      (Math.random() - 0.5) * 1.8,
+    );
+    sm.s = scale * (0.65 + Math.random() * 0.5);
   }
 
   function stepCrashFX(dt) {
@@ -258,6 +278,7 @@
   R.crashSound = crashSound;
   R.spawnSparks = spawnSparks;
   R.spawnSmoke = spawnSmoke;
+  R.spawnDust = spawnDust;
   R.stepCrashFX = stepCrashFX;
   R.resetCrashFX = resetCrashFX;
 })();

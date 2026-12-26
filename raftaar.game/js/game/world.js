@@ -25,27 +25,44 @@
   };
   Object.values(groups).forEach((g) => scene.add(g));
 
-  const asphalt = grit([72, 74, 80], 44, true);
-  const grass = grit([78, 94, 48], 50, false);
-  const gravel = grit([104, 100, 92], 42, false);
-  const puddleMap = texture(1024, 1024, (ctx, w, h) => {
-    ctx.fillStyle = "#5c5c5c";
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 80; i++) {
-      const px = Math.random() * w;
-      const py = Math.random() * h;
-      const rx = 24 + Math.random() * 110;
-      const ry = 46 + Math.random() * 195;
-      const g = ctx.createRadialGradient(px, py, 6, px, py, Math.max(rx, ry));
-      g.addColorStop(0, "#050505");
-      g.addColorStop(0.55, "#141414cc");
-      g.addColorStop(1, "#5c5c5c00");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(px, py, rx, ry, (Math.random() - 0.5) * 0.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  });
+  let asphalt = grit([72, 74, 80], 44, true, 1024, false);
+  let grass = grit([78, 94, 48], 50, false, 1024, false);
+  let gravel = grit([104, 100, 92], 42, false, 512, false);
+  function makePuddleMap(size) {
+    return texture(
+      size,
+      size,
+      (ctx, w, h) => {
+        ctx.fillStyle = "#5c5c5c";
+        ctx.fillRect(0, 0, w, h);
+        const sScale = w / 1024;
+        const count = Math.round(80 * Math.max(0.35, sScale));
+        for (let i = 0; i < count; i++) {
+          const px = Math.random() * w;
+          const py = Math.random() * h;
+          const rx = (24 + Math.random() * 110) * sScale;
+          const ry = (46 + Math.random() * 195) * sScale;
+          const g = ctx.createRadialGradient(
+            px,
+            py,
+            6 * sScale,
+            px,
+            py,
+            Math.max(rx, ry),
+          );
+          g.addColorStop(0, "#050505");
+          g.addColorStop(0.55, "#141414cc");
+          g.addColorStop(1, "#5c5c5c00");
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.ellipse(px, py, rx, ry, (Math.random() - 0.5) * 0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      },
+      false,
+    );
+  }
+  let puddleMap = makePuddleMap(1024);
   grass.repeat.set(82, 82);
   gravel.repeat.set(1, 3);
 
@@ -66,14 +83,67 @@
     metalness: 0.02,
   });
 
+  const groundMat = mat(0xffffff, {
+    map: grass,
+    roughness: 0.98,
+    metalness: 0.0,
+  });
+
   const ground = add(
     new T.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2),
-    mat(0xffffff, { map: grass, roughness: 0.98, metalness: 0.0 }),
+    groundMat,
     150,
     -0.075,
     -60,
   );
   ground.castShadow = false;
+
+  function applyTexProps(tex, tx) {
+    const maxA = R.capabilities ? R.capabilities.maxAnisotropy : 4;
+    tex.anisotropy = Math.min(tx.anisotropy, maxA);
+    tex.generateMipmaps = tx.mipmaps;
+    tex.minFilter = tx.mipmaps ? T.LinearMipmapLinearFilter : T.LinearFilter;
+    tex.needsUpdate = true;
+  }
+
+  function rebuildWorldTextures(tx) {
+    const size = tx.size || 1024;
+    const oldAsphalt = asphalt;
+    const oldGrass = grass;
+    const oldGravel = gravel;
+    const oldPuddle = puddleMap;
+
+    asphalt = grit([72, 74, 80], 44, true, size, false);
+    grass = grit([78, 94, 48], 50, false, size, false);
+    gravel = grit([104, 100, 92], 42, false, Math.max(256, size / 2), false);
+    puddleMap = makePuddleMap(size);
+
+    grass.repeat.set(82, 82);
+    gravel.repeat.set(1, 3);
+    applyTexProps(asphalt, tx);
+    applyTexProps(grass, tx);
+    applyTexProps(gravel, tx);
+    applyTexProps(puddleMap, tx);
+
+    road.map = asphalt;
+    road.bumpMap = tx.size <= 256 ? null : asphalt;
+    if (road.roughnessMap === oldPuddle) road.roughnessMap = puddleMap;
+    road.needsUpdate = true;
+
+    groundMat.map = grass;
+    groundMat.needsUpdate = true;
+
+    shoulderMat.map = gravel;
+    shoulderMat.bumpMap = tx.size <= 256 ? null : gravel;
+    shoulderMat.needsUpdate = true;
+
+    R.puddleMap = puddleMap;
+
+    oldAsphalt.dispose();
+    oldGrass.dispose();
+    oldGravel.dispose();
+    oldPuddle.dispose();
+  }
 
   // Distant alpine mountain ring surrounding the circuit horizon
   function buildMountainRing() {
@@ -421,7 +491,7 @@
     roughness: 0.18,
     envMapIntensity: 2.1,
   });
-  instances(cube, towerMat, towers, groups.Buildings);
+  const towerMesh = instances(cube, towerMat, towers, groups.Buildings);
 
   // Start / finish truss gantry
   const gate = new T.Group();
@@ -592,6 +662,7 @@
   R.road = road;
   R.puddleMap = puddleMap;
   R.towerMat = towerMat;
+  R.towerMesh = towerMesh;
   R.lamp = lamp;
   R.lampGlows = lampGlowGroup;
   R.treeMeshes = treeMeshes;
@@ -604,4 +675,5 @@
   R.maxRainCount = MAX_RAIN;
   R.mapPoints = mapPoints;
   R.mapProject = mapProject;
+  R.rebuildWorldTextures = rebuildWorldTextures;
 })();

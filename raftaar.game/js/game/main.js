@@ -34,13 +34,14 @@
     updateHUD,
     createCar,
     refreshLiveReflections,
-    getPreset,
+    renderFrame,
     initAudio,
     setEngine,
     beep,
     crashSound,
     spawnSparks,
     spawnSmoke,
+    spawnDust,
     stepCrashFX,
     resetCrashFX,
     showNotice,
@@ -60,6 +61,7 @@
 
   const pairCooldown = new Map();
   let lapLayouts = {};
+  let dustTimer = 0;
 
   function generateNitroLayout() {
     const startPad = Math.min(60, LEN * 0.055);
@@ -137,7 +139,6 @@
     for (let i = 0; i < cans.length; i++) {
       const c = cans[i];
       if (c.shownLap > curLap) continue;
-      // Relocate only after collected or safely behind player (never while visible)
       const behind = modD > c.d + 28 && curLap === c.shownLap;
       const oldLapDone = c.shownLap < curLap && wrappedDiff(c.d, modD) < -28;
       const collected = c.lap >= c.shownLap;
@@ -196,7 +197,6 @@
         const dx = b.x - a.x;
         if (Math.abs(dd) >= CAR_LEN || Math.abs(dx) >= CAR_WID) continue;
 
-        // Player in nitro rams an opponent — only the opponent crashes
         if (i === 0 && me.boost) {
           if (b.immuneTimer > 0) continue;
           const side = dx === 0 ? (Math.random() < 0.5 ? -1 : 1) : Math.sign(dx);
@@ -205,7 +205,6 @@
           crashSound(1.2);
           continue;
         }
-        // Respect post-respawn immunity on opponents
         if ((i > 0 && a.immuneTimer > 0) || b.immuneTimer > 0) continue;
 
         const penD = CAR_LEN - Math.abs(dd);
@@ -329,6 +328,7 @@
     };
     pairCooldown.clear();
     resetCrashFX();
+    dustTimer = 0;
     state.shake = 0;
     state.flash = 0;
     resetNitroSpawns();
@@ -405,6 +405,16 @@
     me.wobble = clamp(me.wobble + me.wobbleVel * dt, 0.55);
     me.d += me.s * dt;
 
+    // Rear-wheel tyre dust / curb smoke puffs on Medium/High/Ultra
+    dustTimer -= dt;
+    const hardTurn = Math.abs(state.steer) > 0.55 && me.s > 30;
+    const onCurb = Math.abs(me.x) > 10.1 && me.s > 16;
+    if (dustTimer <= 0 && (hardTurn || (brake && me.s > 18) || onCurb)) {
+      dustTimer = me.boost ? 0.045 : 0.08;
+      spawnDust(at(me.d - 2.3, me.x - 0.8).p, onCurb ? 0.9 : 0.6);
+      spawnDust(at(me.d - 2.3, me.x + 0.8).p, onCurb ? 0.9 : 0.6);
+    }
+
     setEngine(45 + (me.s % 21) * 5 + me.s, 0.06);
 
     const curLap = Math.floor(me.d / LEN);
@@ -468,7 +478,6 @@
       if (o.immuneTimer > 0) o.immuneTimer = Math.max(0, o.immuneTimer - dt);
       o.s = Math.min(o.max, o.s + 13 * dt);
       if (state.elapsed > 0.15) o.s = Math.max(MIN_SPEED, o.s);
-      // Gently steer opponents back away from walls toward their home lane
       const drift = clamp((o.homeX - o.x) * 0.55, 2.5);
       o.x = clamp(o.x + (o.vx + drift) * dt, ROAD_LIM);
       o.vx *= Math.exp(-dt * 6.5);
@@ -501,31 +510,116 @@
     }
   }
 
-  let previous = performance.now();
+  // Real-time GPU benchmark for Auto Detect
+  R.runGraphicsBenchmark = async () => {
+    state.benchmarking = true;
+    const prevShow = state.body ? state.body.visible : true;
+    const prevPage = state.page;
+    const d = prevPage === "race" && state.me ? state.me.d : 33;
+    const x = prevPage === "race" && state.me ? state.me.x : 0;
+    const body = state.body;
+    const sampleCount = 18;
+    const times = [];
+
+    try {
+      if (body) place(body, d, x, 0);
+      cam.position.copy(at(d - 8.6, x * 0.9).p).setY(3.05);
+      cam.lookAt(at(d + 11, x * 0.9).p.setY(0.88));
+      cam.updateProjectionMatrix();
+      sky.position.copy(cam.position);
+
+      // Warm up 2 frames to compile shaders
+      for (let i = 0; i < 2; i++) {
+        renderFrame(0, 0);
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+
+      for (let i = 0; i < sampleCount; i++) {
+        const t0 = performance.now();
+        renderFrame(0, 0);
+        times.push(performance.now() - t0);
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    } finally {
+      if (body) body.visible = prevShow;
+      state.benchmarking = false;
+      state.needsRender = true;
+    }
+
+    times.sort((a, b) => a - b);
+    const medianMs = times[Math.floor(times.length / 2)] || 16.7;
+    const avgMs = times.reduce((a, b) => a + b, 0) / times.length;
+    const fps = avgMs > 0 ? Math.min(240, 1000 / Math.max(4, medianMs)) : 60;
+    const caps = R.capabilities || {};
+    const pixels = (innerWidth || 1280) * (innerHeight || 720);
+    const highResScreen = pixels * (devicePixelRatio || 1) > 2200000;
+
+    // Score combining actual frame time + WebGL capabilities + screen pixel load
+    let recommended = "Medium";
+    if (!caps.isWebGL2 || medianMs > 24 || (caps.maxTextureSize || 2048) < 4096) {
+      recommended = "Low";
+    } else if (medianMs > 14.5) {
+      recommended = "Medium";
+    } else if (medianMs > 7.5 || !caps.floatRT || highResScreen && medianMs > 6.0) {
+      recommended = "High";
+    } else {
+      recommended = "Ultra";
+    }
+
+    const info =
+      `${caps.isWebGL2 ? "WebGL 2" : "WebGL 1"} · ` +
+      `${innerWidth}×${innerHeight} @ ${(devicePixelRatio || 1).toFixed(1)}×`;
+    return { recommended, fps, medianMs, avgMs, info };
+  };
+
+  // Frame loop with decoupled fixed-step physics + configurable FPS limiter + perf stats
+  let prevSim = performance.now();
+  let lastRender = 0;
+  let lastPerfUI = 0;
+  const frameWindow = [];
   const sunOffset = new T.Vector3();
   const sunDir = new T.Vector3();
+  const bufSize = new T.Vector2();
 
   function frame(now) {
     requestAnimationFrame(frame);
-    const dt = Math.min(0.1, (now - previous) / 1000);
-    previous = now;
-    if (state.page === "home") return;
-    if (state.paused) {
-      if (state.needsRender) {
-        state.needsRender = false;
-        renderer.render(scene, cam);
-      }
+    if (state.benchmarking) {
+      prevSim = now;
       return;
     }
 
-    if (state.page === "race") {
-      for (let left = dt; left > 0 && state.page === "race"; left -= 1 / 90) {
+    const simDt = Math.min(0.15, Math.max(0, (now - prevSim) / 1000));
+    prevSim = now;
+
+    if (state.page === "home") return;
+
+    // Step simulation independently of render FPS cap
+    if (!state.paused && state.page === "race") {
+      for (let left = simDt; left > 0 && state.page === "race"; left -= 1 / 90) {
         update(Math.min(left, 1 / 90));
       }
+      stepCrashFX(simDt);
     }
 
+    // Enforce user FPS limit (30 / 60 / 120 / 0=Unlimited)
+    const fpsLimit = state.graphicsSettings.fpsLimit || 0;
+    const minInterval = fpsLimit > 0 ? 1000 / fpsLimit - 0.8 : 0;
+    if (
+      !state.needsRender &&
+      minInterval > 0 &&
+      now - lastRender < minInterval
+    ) {
+      return;
+    }
+
+    if (state.paused && !state.needsRender) return;
+
+    const rDt = Math.min(0.1, Math.max(0.001, (now - lastRender) / 1000));
+    lastRender = now;
+
+    const tuning = R.getActiveTuning();
+    const s = tuning.settings;
     const racing = state.page === "race";
-    const preset = getPreset();
     const d = racing ? state.me.d : 33;
     const x = racing ? state.me.x : 0;
     const body = state.body;
@@ -536,8 +630,7 @@
       state.weather === "Night" ||
       state.weather === "Thunderstorm" ||
       state.weather === "Sunset";
-    const braking =
-      racing && (keys.has("ArrowDown") || keys.has("KeyS"));
+    const braking = racing && (keys.has("ArrowDown") || keys.has("KeyS"));
     if (body.userData.tails) {
       body.userData.tails.visible = lowLight || braking;
       const tailScale = braking ? 1.4 : 1.0;
@@ -573,7 +666,6 @@
         }
       }
     }
-    stepCrashFX(dt);
 
     const curLapVis = Math.floor(d / LEN);
     const modDVis = ((d % LEN) + LEN) % LEN;
@@ -596,7 +688,7 @@
     }
 
     const pos = body.position;
-    const animalDistSq = preset.animalDist * preset.animalDist;
+    const animalDistSq = tuning.env.animalDist * tuning.env.animalDist;
     for (const a of zoo) {
       a.visible = a.position.distanceToSquared(pos) < animalDistSq;
       if (a.visible) {
@@ -612,38 +704,44 @@
     sun.position.copy(pos).add(sunOffset);
     refreshLiveReflections(now);
 
-    if (rain.visible) {
+    if (rain.visible && !state.paused) {
       rain.position.copy(pos);
-      const activeRain = Math.min(maxRainCount, preset.rainCount);
+      const activeRain = Math.min(maxRainCount, tuning.particle.rainCount);
       for (let i = 1; i < activeRain * 6; i += 6) {
-        rainPoints[i] -= dt * 31;
+        rainPoints[i] -= rDt * 31;
         if (rainPoints[i] < 0) rainPoints[i] += 26;
         rainPoints[i + 3] = rainPoints[i] - 0.9;
       }
       rainGeo.attributes.position.needsUpdate = true;
-      if (Math.random() < dt / 7) state.flash = 0.16;
-      state.flash = Math.max(0, state.flash - dt);
+      if (Math.random() < rDt / 7) state.flash = 0.16;
+      state.flash = Math.max(0, state.flash - rDt);
       hemi.intensity = R.WEATHER_MODES[state.weather][4] + state.flash * 10;
       sun.intensity = R.WEATHER_MODES[state.weather][3] + state.flash * 16;
     }
 
     if (cam.view?.enabled) cam.clearViewOffset();
+    let motionAmount = 0;
     if (racing) {
       updateHUD();
-      state.cameraX += (x - state.cameraX) * (1 - Math.exp(-dt * 8));
+      state.cameraX += (x - state.cameraX) * (1 - Math.exp(-rDt * 8));
       cam.position.copy(at(d - 8.6, state.cameraX * 0.9).p).setY(3.05);
       cam.lookAt(at(d + 11, state.cameraX * 0.9).p.setY(0.88));
-      if (preset.cameraRoll > 0) {
-        cam.rotateZ(-state.steer * preset.cameraRoll * Math.min(1, state.me.s / 28));
+      if (tuning.env.cameraRoll > 0) {
+        cam.rotateZ(
+          -state.steer * tuning.env.cameraRoll * Math.min(1, state.me.s / 28),
+        );
       }
-      if (state.shake > 0.001) {
+      if (s.cameraShake && state.shake > 0.001) {
         const amt = state.shake * 0.95;
         cam.position.x += (Math.random() - 0.5) * amt;
         cam.position.y += (Math.random() - 0.5) * amt * 0.7;
         cam.position.z += (Math.random() - 0.5) * amt;
       }
       cam.fov +=
-        ((state.me.boost ? 79 : 60) - cam.fov) * (1 - Math.exp(-dt * 5));
+        ((state.me.boost ? 79 : 60) - cam.fov) * (1 - Math.exp(-rDt * 5));
+      motionAmount =
+        Math.max(0, (state.me.s - 26) / (MAX_SPEED * 1.4)) *
+        (state.me.boost ? 1.0 : 0.42);
     } else {
       const narrow = innerWidth <= 740;
       const angle = at(d, x).h + Math.PI + 0.91 + 0.18 * Math.sin(now / 4300);
@@ -677,7 +775,32 @@
       sunGlow.position.copy(cam.position).add(sunDir);
     }
     state.needsRender = false;
-    renderer.render(scene, cam);
+
+    const drawStart = performance.now();
+    renderFrame(motionAmount, racing ? state.steer : 0);
+    const frameMs = Math.max(rDt * 1000, performance.now() - drawStart);
+
+    // Update performance monitor overlay (~4x/sec)
+    if (state.perfOverlay && R.updatePerfOverlay) {
+      const instFps = frameMs > 0 ? Math.min(240, 1000 / frameMs) : 0;
+      frameWindow.push(instFps);
+      if (frameWindow.length > 40) frameWindow.shift();
+      if (now - lastPerfUI >= 250) {
+        lastPerfUI = now;
+        const avgFps =
+          frameWindow.reduce((a, b) => a + b, 0) / frameWindow.length;
+        renderer.getDrawingBufferSize(bufSize);
+        R.updatePerfOverlay({
+          fps: instFps,
+          avgFps,
+          frameMs,
+          width: Math.round(bufSize.x),
+          height: Math.round(bufSize.y),
+          draws: R.lastSceneCalls ?? renderer.info.render.calls,
+          tris: R.lastSceneTris ?? renderer.info.render.triangles,
+        });
+      }
+    }
   }
 
   requestAnimationFrame(frame);
@@ -686,7 +809,9 @@
     page: state.page,
     elapsed: state.elapsed,
     wx: state.weather,
-    graphics: state.graphics,
+    graphicsPreset: state.graphicsPreset,
+    graphicsSettings: { ...state.graphicsSettings },
+    perfOverlay: state.perfOverlay,
     LAPS: state.lapsTarget,
     LEN,
     me: state.me ? { ...state.me } : null,

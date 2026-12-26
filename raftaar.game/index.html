@@ -1,109 +1,154 @@
 <!doctype html>
 <html lang="en">
-
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <title>Raftaar — The Racing Game</title>
-  <link rel="stylesheet" href="css/style.css" />
-</head>
-
-<body class="home">
-  <div id="shade"></div>
-  <div id="notice" role="alert" hidden></div>
-  <main id="menu">
-    <section id="home">
-      <h1>RAFTAAR</h1>
-      <div class="subtitle">THE RACING GAME</div>
-      <div class="laps">
-        <h3>Number of laps</h3>
-        <div id="laps" class="row"></div>
-      </div>
-      <button class="primary" id="begin">Choose car <span>→</span></button>
-      <p id="error" role="alert">Loading the circuit…</p>
-    </section>
-    <section id="garage" hidden>
-      <button class="back" data-page="home">‹ &nbsp; Back</button>
-      <h2>Choose car</h2>
-      <div id="cars" class="choices"></div>
-      <button class="primary" data-page="climate">
-        Choose weather <span>→</span>
-      </button>
-    </section>
-    <section id="climate" hidden>
-      <button class="back" data-page="garage">‹ &nbsp; Back</button>
-      <h2>Choose weather</h2>
-      <div id="weather" class="choices"></div>
-      <h3>Trackside</h3>
-      <div id="props" class="row"></div>
-      <h3>Graphics</h3>
-      <div id="graphics" class="row"></div>
-      <button class="primary" data-page="connect">
-        Continue <span>→</span>
-      </button>
-    </section>
-    <section id="connect" hidden>
-      <button class="back" data-page="climate">‹ &nbsp; Back</button>
-      <h2>Connect phone</h2>
-      <div class="panel">
-        <canvas id="qr" hidden></canvas><b id="status" role="status"></b>
-        <p id="help"></p>
-        <button id="retry" hidden>Try again</button>
-      </div>
-      <p>Keyboard · ← → steer &nbsp; ↓ brake &nbsp; Space boost</p>
-      <button class="primary" id="start">Start race <span>→</span></button>
-    </section>
-    <section id="finish" hidden>
-      <h3>Congratulations!</h3>
-      <h2 id="rank"></h2>
-      <div class="panel row">
-        <div>Race time<strong id="total"></strong></div>
-        <div>Best lap<strong id="best"></strong></div>
-      </div>
-      <button class="primary" id="again">Replay <span>↻</span></button>
-      <button data-page="home">Main menu</button>
-    </section>
-  </main>
-  <main id="race" hidden>
-    <div id="top">
-      <div>POSITION<strong id="place"></strong></div>
-      <div>LAP<strong id="lap"></strong></div>
-      <div>TIME<strong id="clock"></strong></div>
-      <button id="pause" aria-label="Pause">Ⅱ</button>
-    </div>
-    <div id="call"></div>
-    <canvas width="210" height="210" id="map"></canvas>
-    <div id="speedbox">
-      <strong id="speed"></strong> KM/H
-      <div id="bar">
-        <div id="fill"></div>
-      </div>
-      <span id="nitro">BOOST</span>
-    </div>
-    <div class="touch">
-      <button data-key="ArrowLeft">←</button><button data-key="ArrowRight">→</button><button
-        data-key="ArrowDown">Brake</button><button data-key="Space">Boost</button>
-    </div>
-    <div id="paused" hidden>
-      <div class="panel">
-        <h2>Paused</h2>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>Raftaar — The Racing Game</title>
+    <link rel="stylesheet" href="css/style.css" />
+  </head>
+  <body class="home">
+    <div id="shade"></div>
+    <div id="notice" role="alert" hidden></div>
+    <aside id="perf" aria-live="off" hidden>
+      <div><span>FPS</span><strong id="perf-fps">--</strong></div>
+      <div><span>AVG</span><strong id="perf-avg">--</strong></div>
+      <div><span>FRAME</span><strong id="perf-ms">--</strong></div>
+      <div><span>RES</span><strong id="perf-res">--</strong></div>
+      <div><span>PRESET</span><strong id="perf-preset">--</strong></div>
+      <div><span>DRAW</span><strong id="perf-draws">--</strong></div>
+      <div><span>TRIS</span><strong id="perf-tris">--</strong></div>
+    </aside>
+    <main id="menu">
+      <section id="home">
+        <h1>RAFTAAR</h1>
+        <div class="subtitle">THE RACING GAME</div>
+        <div class="laps">
+          <h3>Number of laps</h3>
+          <div id="laps" class="row"></div>
+        </div>
+        <button class="primary" id="begin">Choose car <span>→</span></button>
+        <p id="error" role="alert">Loading the circuit…</p>
+      </section>
+      <section id="garage" hidden>
+        <button class="back" data-page="home">‹ &nbsp; Back</button>
+        <h2>Choose car</h2>
+        <div id="cars" class="choices"></div>
+        <button class="primary" data-page="climate">
+          Choose weather <span>→</span>
+        </button>
+      </section>
+      <section id="climate" hidden>
+        <button class="back" data-page="garage">‹ &nbsp; Back</button>
+        <h2>Choose weather</h2>
+        <div id="weather" class="choices"></div>
+        <h3>Trackside</h3>
+        <div id="props" class="row"></div>
         <h3>Graphics</h3>
-        <div id="graphics-pause" class="row"></div>
-        <button class="primary" id="resume">Resume</button><button data-page="home">Main menu</button>
+        <button class="gfx-entry" id="open-gfx-menu" type="button">
+          <span>Graphics Settings</span>
+          <span class="gfx-pill" id="gfx-badge-menu">HIGH ›</span>
+        </button>
+        <button class="primary" data-page="connect">
+          Continue <span>→</span>
+        </button>
+      </section>
+      <section id="connect" hidden>
+        <button class="back" data-page="climate">‹ &nbsp; Back</button>
+        <h2>Connect phone</h2>
+        <div class="panel">
+          <canvas id="qr" hidden></canvas><b id="status" role="status"></b>
+          <p id="help"></p>
+          <button id="retry" hidden>Try again</button>
+        </div>
+        <p>Keyboard · ← → steer &nbsp; ↓ brake &nbsp; Space boost</p>
+        <button class="primary" id="start">Start race <span>→</span></button>
+      </section>
+      <section id="finish" hidden>
+        <h3>Congratulations!</h3>
+        <h2 id="rank"></h2>
+        <div class="panel row">
+          <div>Race time<strong id="total"></strong></div>
+          <div>Best lap<strong id="best"></strong></div>
+        </div>
+        <button class="primary" id="again">Replay <span>↻</span></button>
+        <button data-page="home">Main menu</button>
+      </section>
+    </main>
+    <main id="race" hidden>
+      <div id="top">
+        <div>POSITION<strong id="place"></strong></div>
+        <div>LAP<strong id="lap"></strong></div>
+        <div>TIME<strong id="clock"></strong></div>
+        <button id="pause" aria-label="Pause">Ⅱ</button>
+      </div>
+      <div id="call"></div>
+      <canvas width="210" height="210" id="map"></canvas>
+      <div id="speedbox">
+        <strong id="speed"></strong> KM/H
+        <div id="bar"><div id="fill"></div></div>
+        <span id="nitro">BOOST</span>
+      </div>
+      <div class="touch">
+        <button data-key="ArrowLeft">←</button
+        ><button data-key="ArrowRight">→</button
+        ><button data-key="ArrowDown">Brake</button
+        ><button data-key="Space">Boost</button>
+      </div>
+      <div id="paused" hidden>
+        <div class="panel">
+          <h2>Paused</h2>
+          <button class="gfx-entry" id="open-gfx-pause" type="button">
+            <span>Graphics Settings</span>
+            <span class="gfx-pill" id="gfx-badge-pause">HIGH ›</span>
+          </button>
+          <button class="primary" id="resume">Resume</button
+          ><button data-page="home">Main menu</button>
+        </div>
+      </div>
+    </main>
+    <div id="gfx-overlay" role="dialog" aria-modal="true" aria-labelledby="gfx-title" hidden>
+      <div class="gfx-modal">
+        <div class="gfx-head">
+          <div>
+            <div class="gfx-eyebrow">VISUAL &amp; PERFORMANCE</div>
+            <h2 id="gfx-title">Graphics Settings</h2>
+          </div>
+          <div class="gfx-active-wrap">
+            <span class="gfx-active-label">ACTIVE</span>
+            <strong class="gfx-active-pill" id="gfx-active-pill">HIGH</strong>
+          </div>
+        </div>
+
+        <div class="gfx-presets" id="gfx-presets"></div>
+
+        <div class="gfx-bench" id="gfx-bench" hidden>
+          <span id="gfx-bench-text"></span>
+        </div>
+
+        <h3 class="gfx-subhead">Advanced Settings <span id="gfx-unsaved" hidden>· Unsaved changes</span></h3>
+        <div class="gfx-grid" id="gfx-advanced"></div>
+
+        <div class="gfx-actions">
+          <button type="button" class="gfx-btn-primary" id="gfx-apply">Apply Settings</button>
+          <button type="button" id="gfx-auto">Auto Detect</button>
+          <button type="button" id="gfx-reset">Reset to Default</button>
+          <button type="button" id="gfx-back">Back</button>
+        </div>
       </div>
     </div>
-  </main>
-  <script src="assets/alpine.js"></script>
-  <script src="assets/trees.js"></script>
-  <script src="vendor/engine.js"></script>
-  <script src="js/pair.js"></script>
-  <script src="js/game/config.js"></script>
-  <script src="js/game/graphics.js"></script>
-  <script src="js/game/world.js"></script>
-  <script src="js/game/assets.js"></script>
-  <script src="js/game/effects.js"></script>
-  <script src="js/game/hud.js"></script>
-  <script src="js/game/main.js"></script>
-</body>
-
+    <script src="assets/alpine.js"></script>
+    <script src="assets/trees.js"></script>
+    <script src="vendor/engine.js"></script>
+    <script src="js/pair.js"></script>
+    <script src="js/game/config.js"></script>
+    <script src="js/game/graphics.js"></script>
+    <script src="js/game/world.js"></script>
+    <script src="js/game/assets.js"></script>
+    <script src="js/game/effects.js"></script>
+    <script src="js/game/hud.js"></script>
+    <script src="js/game/main.js"></script>
+  </body>
 </html>

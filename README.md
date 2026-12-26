@@ -6,7 +6,7 @@ A 3D browser racing game built with Three.js that runs on your desktop and can b
 
 - **5 playable cars** — Hyper GT, Mister Beef, Fast Charger, Sputnik Sport, and Wings of Freedom (race against the other four opponents)
 - **4 weather modes** — Day, Sunset, Night, and Thunderstorm (wet puddle reflections, rain streaks, headlights, and lightning flashes)
-- **Graphics quality settings** — **Low**, **Normal**, **High** (default), and **Ultra** presets, adjustable from both the Weather screen and the Pause menu (saved automatically in `localStorage`)
+- **Advanced graphics quality system** — **LOW**, **MEDIUM**, **HIGH** (default), and **ULTRA** presets plus **Custom** mode with 13 individual settings (resolution scale 50–150%, FPS limit, shadows, textures, reflections, anti-aliasing FXAA/MSAA, bloom, motion blur, particles, environment detail, weather effects, render distance, camera shake), **Auto Detect** GPU benchmark, and toggleable real-time **Performance Monitor** (persisted in `localStorage`)
 - **Trackside props** — Toggle Trees, Buildings, and Animals individually
 - **Enhanced 3D visuals** — Snow-tipped alpine mountain ring, gravel shoulders, glossy painted curbs, illuminated street lamps, start/finish truss gantry, dynamic sun/moon halo, live cubemap reflections, twin tail lights, flickering cyan nitro exhaust flames, and speed-scaled camera roll
 - **Wireless phone controller** — Scan a QR code or enter the 4-digit pairing code over local Wi-Fi (SSE relay via `server.py`) or static HTTPS hosting (WebRTC via PeerJS)
@@ -31,12 +31,14 @@ A 3D browser racing game built with Three.js that runs on your desktop and can b
 
 ## Graphics Presets
 
-| Preset | Resolution | Shadows | Live Reflections | Trees | Rain | Mountains |
-|---|---|---|---|---|---|---|
-| **Low** | `0.75×` | Off | Off (sky IBL) | `42%` | 450 | Off |
-| **Normal** | `1.0×` | `1024` | Off (sky IBL) | `68%` | 950 | On |
-| **High** *(default)* | `1.5×` | `2048` | `256` | `100%` | 1500 | On |
-| **Ultra** | `2.0×` | `4096` | `512` | `100%` | 2400 | On |
+| Preset | Scale | Shadows | Reflections | AA | Bloom | Motion Blur | Particles | Environment |
+|---|---|---|---|---|---|---|---|---|
+| **LOW** | `60%` | Off | Off | Off | Off | Off | Low (−80%) | Low |
+| **MEDIUM** | `80%` | `1024` (PCF) | Sky IBL | FXAA | Subtle | Off | Medium | Medium |
+| **HIGH** *(default)* | `100%` | `2048` (Soft) | Live `128` | FXAA | On | Off | High | High |
+| **ULTRA** | `120%` | `4096` (Soft) | Live `512` | MSAA | On | On | High | High |
+
+Open **Graphics Settings** from either the **Weather** menu or the **Pause** menu to choose a preset, run **Auto Detect**, tweak any individual setting (**Custom**), or enable the live **Performance Monitor**.
 
 ## Quick Start
 

@@ -8,11 +8,21 @@
   const cache = [];
   const paintMaterials = [];
 
-  function setCarQuality(preset) {
-    const cc = preset.shadows ? 1.0 : 0.45;
+  function setCarQuality(tuning) {
+    const refl = tuning.reflection;
+    const isSimplified = refl.mode === "none";
     for (const m of paintMaterials) {
-      m.clearcoat = cc;
-      m.envMapIntensity = (m.userData.baseEnv || 2.1) * preset.envScale;
+      if (isSimplified) {
+        m.clearcoat = 0.0;
+        m.metalness = 0.2;
+        m.roughness = 0.45;
+        m.envMapIntensity = 0.18;
+      } else {
+        m.clearcoat = tuning.settings.reflectionQuality === "Low" ? 0.55 : 1.0;
+        m.metalness = m.userData.baseMetal ?? 0.45;
+        m.roughness = m.userData.baseRough ?? 0.22;
+        m.envMapIntensity = (m.userData.baseEnv || 2.1) * refl.envScale;
+      }
       m.needsUpdate = true;
     }
   }
@@ -46,6 +56,8 @@
             envMapIntensity: 2.6,
           });
           n.material.userData.baseEnv = 2.6;
+          n.material.userData.baseMetal = 0.85;
+          n.material.userData.baseRough = 0.05;
           paintMaterials.push(n.material);
         } else if (!isDarkTrim) {
           n.material = new T.MeshPhysicalMaterial({
@@ -61,24 +73,29 @@
             envMapIntensity: 2.2,
           });
           n.material.userData.baseEnv = 2.2;
+          n.material.userData.baseMetal = 0.45;
+          n.material.userData.baseRough = 0.22;
           paintMaterials.push(n.material);
         } else {
           old.roughness = 0.55;
           old.metalness = 0.25;
         }
       } else if (i === 3 && old) {
+        const bMetal = Math.max(old.metalness ?? 0.3, 0.42);
         n.material = new T.MeshPhysicalMaterial({
           color: old.color ? old.color.clone() : 0xffffff,
           map: old.map || null,
           normalMap: old.normalMap || null,
           roughnessMap: old.roughnessMap || null,
-          metalness: Math.max(old.metalness ?? 0.3, 0.42),
+          metalness: bMetal,
           roughness: 0.24,
           clearcoat: 1.0,
           clearcoatRoughness: 0.05,
           envMapIntensity: 2.1,
         });
         n.material.userData.baseEnv = 2.1;
+        n.material.userData.baseMetal = bMetal;
+        n.material.userData.baseRough = 0.24;
         paintMaterials.push(n.material);
       } else if (i === 4) {
         n.geometry.computeVertexNormals();
@@ -93,6 +110,8 @@
           side: T.DoubleSide,
         });
         n.material.userData.baseEnv = 2.4;
+        n.material.userData.baseMetal = 0.84;
+        n.material.userData.baseRough = 0.16;
         paintMaterials.push(n.material);
       }
     });
@@ -224,7 +243,7 @@
       .then((model) => {
         if (!g.parent) return;
         g.add(model.clone());
-        if (R.getPreset) setCarQuality(R.getPreset());
+        if (R.getActiveTuning) setCarQuality(R.getActiveTuning());
         R.markEnvDirty();
         R.state.needsRender = true;
       })
