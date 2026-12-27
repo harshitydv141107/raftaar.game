@@ -39,46 +39,62 @@
       n.receiveShadow = true;
       const old = n.material;
       if (i < 3 && old) {
-        const isDarkTrim = /tire|wheel|rubber|black|exhaust|grille/i.test(
-          n.name + " " + (old.name || ""),
-        );
-        const isGlass = /glass|window|windshield/i.test(
-          n.name + " " + (old.name || ""),
-        );
+        const label = (n.name + " " + (old.name || "")).toLowerCase();
+        const isTire = /tire|tyre|rubber/.test(label);
+        const isWheelMetal = /wheel|rim|chrome|exhaust|alloy|brake|disc/.test(label);
+        const isBlackTrim = /black|grille|trim|vent|carbon|interior/.test(label);
+        const isGlass = /glass|window|windshield/.test(label);
         if (isGlass) {
           n.material = new T.MeshPhysicalMaterial({
             color: old.color ? old.color.clone() : 0x102030,
             map: old.map || null,
-            metalness: 0.85,
-            roughness: 0.05,
+            metalness: 0.88,
+            roughness: 0.04,
             clearcoat: 1.0,
-            clearcoatRoughness: 0.03,
-            envMapIntensity: 2.6,
+            clearcoatRoughness: 0.02,
+            envMapIntensity: 2.8,
           });
-          n.material.userData.baseEnv = 2.6;
-          n.material.userData.baseMetal = 0.85;
-          n.material.userData.baseRough = 0.05;
+          n.material.userData.baseEnv = 2.8;
+          n.material.userData.baseMetal = 0.88;
+          n.material.userData.baseRough = 0.04;
           paintMaterials.push(n.material);
-        } else if (!isDarkTrim) {
+        } else if (isTire) {
+          old.roughness = 0.88;
+          old.metalness = 0.04;
+          if (old.envMapIntensity != null) old.envMapIntensity = 0.55;
+        } else if (isWheelMetal) {
+          n.material = new T.MeshStandardMaterial({
+            color: old.color ? old.color.clone() : 0xd0d6de,
+            map: old.map || null,
+            normalMap: old.normalMap || null,
+            metalness: 0.92,
+            roughness: 0.17,
+            envMapIntensity: 2.4,
+          });
+          n.material.userData.baseEnv = 2.4;
+          n.material.userData.baseMetal = 0.92;
+          n.material.userData.baseRough = 0.17;
+          paintMaterials.push(n.material);
+        } else if (!isBlackTrim) {
           n.material = new T.MeshPhysicalMaterial({
             color: old.color ? old.color.clone() : 0xffffff,
             map: old.map || null,
             normalMap: old.normalMap || null,
             roughnessMap: old.roughnessMap || null,
-            metalness: 0.45,
-            roughness: 0.22,
+            metalness: 0.52,
+            roughness: 0.2,
             clearcoat: 1.0,
-            clearcoatRoughness: 0.04,
+            clearcoatRoughness: 0.035,
             reflectivity: 1.0,
-            envMapIntensity: 2.2,
+            envMapIntensity: 2.35,
           });
-          n.material.userData.baseEnv = 2.2;
-          n.material.userData.baseMetal = 0.45;
-          n.material.userData.baseRough = 0.22;
+          n.material.userData.baseEnv = 2.35;
+          n.material.userData.baseMetal = 0.52;
+          n.material.userData.baseRough = 0.2;
           paintMaterials.push(n.material);
         } else {
-          old.roughness = 0.55;
-          old.metalness = 0.25;
+          old.roughness = 0.62;
+          old.metalness = 0.22;
         }
       } else if (i === 3 && old) {
         const bMetal = Math.max(old.metalness ?? 0.3, 0.42);
@@ -188,6 +204,45 @@
     transparent: true,
     toneMapped: false,
   });
+  const headGlowTex = radialGlowTexture([
+    [0.0, "rgba(235,248,255,0.98)"],
+    [0.32, "rgba(185,228,255,0.45)"],
+    [1.0, "rgba(120,190,255,0.0)"],
+  ]);
+  const headGlowMat = new T.SpriteMaterial({
+    map: headGlowTex,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    transparent: true,
+    toneMapped: false,
+  });
+  const headBeamTex = texture(
+    64,
+    256,
+    (ctx, w, h) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0.0, "rgba(240,250,255,0.72)");
+      g.addColorStop(0.28, "rgba(220,244,255,0.28)");
+      g.addColorStop(1.0, "rgba(220,244,255,0.0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    },
+    false,
+  );
+  headBeamTex.wrapS = headBeamTex.wrapT = T.ClampToEdgeWrapping;
+  const headBeamGeo = new T.ConeGeometry(2.6, 16, 12, 1, true);
+  headBeamGeo.rotateX(Math.PI / 2);
+  headBeamGeo.translate(0, 0, -8);
+  const headBeamMat = new T.MeshBasicMaterial({
+    map: headBeamTex,
+    color: 0xd9f0ff,
+    transparent: true,
+    opacity: 0.24,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    side: T.DoubleSide,
+    toneMapped: false,
+  });
   const flameGeo = new T.ConeGeometry(0.16, 1.5, 10);
   flameGeo.rotateX(Math.PI / 2);
   flameGeo.translate(0, 0, 0.75);
@@ -227,6 +282,20 @@
     tailGroup.visible = false;
     g.add(tailGroup);
 
+    const headGroup = new T.Group();
+    for (const sx of [-0.66, 0.66]) {
+      const lens = new T.Sprite(headGlowMat);
+      lens.position.set(sx, 0.68, -2.52);
+      lens.scale.set(0.85, 0.5, 1);
+      headGroup.add(lens);
+      const beam = new T.Mesh(headBeamGeo, headBeamMat);
+      beam.position.set(sx, 0.62, -2.4);
+      beam.rotation.x = -0.06;
+      headGroup.add(beam);
+    }
+    headGroup.visible = false;
+    g.add(headGroup);
+
     const flameGroup = new T.Group();
     for (const sx of [-0.42, 0.42]) {
       const f = new T.Mesh(flameGeo, flameMat);
@@ -237,6 +306,7 @@
     g.add(flameGroup);
 
     g.userData.tails = tailGroup;
+    g.userData.heads = headGroup;
     g.userData.flames = flameGroup;
 
     loadCar(i)

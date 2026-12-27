@@ -60,7 +60,7 @@
   const cam = new T.PerspectiveCamera(55, 1, 0.12, 1600);
   const trackedTextures = [];
 
-  // Lighting
+  // Lighting rig: hemisphere fill + shadow-casting sun/moon + cool rim + player headlight + nitro glow
   const hemi = new T.HemisphereLight(0xdceaff, 0x8e7c6a, 1.5);
   const sun = new T.DirectionalLight(0xffebbd, 3);
   const rim = new T.DirectionalLight(0x88b4ff, 0.55);
@@ -74,22 +74,28 @@
     Math.min(2048, maxShadowCap),
   );
   Object.assign(sun.shadow.camera, {
-    left: -52,
-    right: 52,
-    top: 52,
-    bottom: -52,
+    left: -58,
+    right: 58,
+    top: 58,
+    bottom: -58,
     near: 0.3,
-    far: 200,
+    far: 220,
   });
   sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.normalBias = 0.026;
-  sun.shadow.bias = -0.00016;
+  sun.shadow.normalBias = 0.024;
+  sun.shadow.bias = -0.00014;
   sun.shadow.radius = 2.0;
 
-  const head = new T.SpotLight(0xdff3ff, 0, 125, 0.56, 0.58, 1);
+  const head = new T.SpotLight(0xe4f5ff, 0, 145, 0.58, 0.62, 1);
   scene.add(head, head.target);
+
+  // Localized dynamic nitro exhaust bounce light (intensity 0 when not boosting)
+  const nitroLight = new T.PointLight(0x3be8ff, 0, 22, 1.6);
+  scene.add(nitroLight);
+
   scene.fog = new T.Fog(0xb2bbcc, 48, 380);
 
+  // Procedural sky dome + alpine panorama
   const sky = new T.Mesh(
     new T.SphereGeometry(950, 80, 36),
     new T.MeshBasicMaterial({
@@ -117,9 +123,10 @@
 
   const sunGlowMat = new T.SpriteMaterial({
     map: radialGlowTexture([
-      [0.0, "rgba(255,250,235,0.95)"],
-      [0.14, "rgba(255,220,165,0.68)"],
-      [0.42, "rgba(255,155,90,0.22)"],
+      [0.0, "rgba(255,252,240,0.98)"],
+      [0.12, "rgba(255,222,165,0.72)"],
+      [0.36, "rgba(255,152,82,0.28)"],
+      [0.7, "rgba(255,120,60,0.08)"],
       [1.0, "rgba(255,120,60,0.0)"],
     ]),
     blending: T.AdditiveBlending,
@@ -132,6 +139,24 @@
   sunGlow.scale.set(220, 220, 1);
   sunGlow.renderOrder = -9;
   scene.add(sunGlow);
+
+  // Subtle volumetric atmospheric haze band hugging the horizon
+  const horizonGlowMat = new T.SpriteMaterial({
+    map: radialGlowTexture([
+      [0.0, "rgba(255,196,142,0.34)"],
+      [0.5, "rgba(255,160,104,0.12)"],
+      [1.0, "rgba(255,130,80,0.0)"],
+    ]),
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    transparent: true,
+    toneMapped: false,
+  });
+  const sunHaze = new T.Sprite(horizonGlowMat);
+  sunHaze.scale.set(760, 340, 1);
+  sunHaze.renderOrder = -8;
+  scene.add(sunHaze);
 
   // Environment reflections (IBL)
   const pmrem = new T.PMREMGenerator(ren);
@@ -230,9 +255,13 @@
     const prevVis = body.visible;
     const prevEnv = scene.environment;
     const prevSkyPos = sky.position.clone();
+    const prevSunGlowVis = sunGlow.visible;
+    const prevSunHazeVis = sunHaze.visible;
     const prevAutoShadow = ren.shadowMap.autoUpdate;
 
     body.visible = false;
+    sunGlow.visible = false;
+    sunHaze.visible = false;
     scene.environment = skyEnvRT ? skyEnvRT.texture : null;
     cubeCam.position.copy(body.position).setY(1.35);
     sky.position.copy(cubeCam.position);
@@ -243,6 +272,8 @@
     ren.shadowMap.autoUpdate = prevAutoShadow;
     sky.position.copy(prevSkyPos);
     body.visible = prevVis;
+    sunGlow.visible = prevSunGlowVis;
+    sunHaze.visible = prevSunHazeVis;
 
     const nextRT = pmrem.fromCubemap(cubeRT.texture);
     scene.environment = nextRT.texture;
@@ -253,7 +284,9 @@
     liveEnvRT = nextRT;
   }
 
-  // Zero-dependency Post-Processing Pipeline (Bloom + Motion Blur + FXAA + ACES/sRGB)
+  // Unified Post-Processing Pipeline:
+  // Two-scale cinematic Bloom + Speed/Steer Motion Blur + FXAA + ACES Filmic +
+  // Weather-aware Color Grading + Subtle Vignette + sRGB encoding.
   const postScene = new T.Scene();
   const postCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const quadGeo = new T.PlaneGeometry(2, 2);
@@ -263,6 +296,8 @@
   let sceneRT = null;
   let bloomA = null;
   let bloomB = null;
+  let bloomC = null;
+  let bloomD = null;
   let rtW = 0;
   let rtH = 0;
   let rtSamples = -1;
@@ -284,8 +319,11 @@
       void main() {
         vec3 col = texture2D(tDiffuse, vUv).rgb;
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        float soft = smoothstep(uThreshold * 0.72, uThreshold * 1.35, lum);
-        gl_FragColor = vec4(col * soft, 1.0);
+        float knee = uThreshold * 0.45;
+        float soft = clamp(lum - uThreshold + knee, 0.0, 2.0 * knee);
+        soft = (soft * soft) / (4.0 * knee + 0.0001);
+        float contrib = max(soft, lum - uThreshold) / max(lum, 0.0001);
+        gl_FragColor = vec4(min(col * contrib, vec3(8.0)), 1.0);
       }
     `,
     uniforms: {
@@ -319,17 +357,51 @@
     depthWrite: false,
   });
 
+  // Weather-specific color grading presets (subtle filmic lift/gain, contrast, saturation)
+  const GRADE_PRESETS = {
+    Day: {
+      shadow: new T.Color(0.97, 0.99, 1.03),
+      highlight: new T.Color(1.03, 1.01, 0.97),
+      saturation: 1.08,
+      contrast: 1.06,
+    },
+    Sunset: {
+      shadow: new T.Color(0.96, 0.92, 1.08),
+      highlight: new T.Color(1.08, 0.97, 0.87),
+      saturation: 1.14,
+      contrast: 1.09,
+    },
+    Night: {
+      shadow: new T.Color(0.84, 0.95, 1.12),
+      highlight: new T.Color(1.12, 1.02, 0.88),
+      saturation: 1.06,
+      contrast: 1.12,
+    },
+    Thunderstorm: {
+      shadow: new T.Color(0.88, 0.95, 1.04),
+      highlight: new T.Color(0.96, 1.0, 1.05),
+      saturation: 0.9,
+      contrast: 1.1,
+    },
+  };
+
   const compositeMat = new T.ShaderMaterial({
     vertexShader: VERT_PASS,
     fragmentShader: `
       uniform sampler2D tDiffuse;
       uniform sampler2D tBloom;
+      uniform sampler2D tBloomWide;
       uniform vec2 uTexel;
       uniform float uBloomStrength;
       uniform float uMotionBlur;
       uniform float uSteer;
       uniform float uFxaa;
       uniform float uExposure;
+      uniform float uVignette;
+      uniform float uContrast;
+      uniform float uSaturation;
+      uniform vec3 uGradeShadow;
+      uniform vec3 uGradeHighlight;
       varying vec2 vUv;
 
       vec3 sampleScene(vec2 uv) {
@@ -385,57 +457,81 @@
         if (uMotionBlur > 0.002) {
           vec2 center = vUv - vec2(0.5, 0.45);
           float radial = length(center);
-          vec2 vel = center * (uMotionBlur * 0.022 * radial) + vec2(uSteer * uMotionBlur * 0.009, 0.0);
-          vec3 acc = col * 0.4;
+          vec2 vel = center * (uMotionBlur * 0.022 * radial) + vec2(uSteer * uMotionBlur * 0.0085, 0.0);
+          vec3 acc = col * 0.42;
           acc += texture2D(tDiffuse, clamp(vUv - vel * 0.35, 0.0, 1.0)).rgb * 0.22;
-          acc += texture2D(tDiffuse, clamp(vUv - vel * 0.70, 0.0, 1.0)).rgb * 0.16;
-          acc += texture2D(tDiffuse, clamp(vUv - vel * 1.05, 0.0, 1.0)).rgb * 0.12;
+          acc += texture2D(tDiffuse, clamp(vUv - vel * 0.70, 0.0, 1.0)).rgb * 0.15;
+          acc += texture2D(tDiffuse, clamp(vUv - vel * 1.05, 0.0, 1.0)).rgb * 0.11;
           acc += texture2D(tDiffuse, clamp(vUv + vel * 0.30, 0.0, 1.0)).rgb * 0.10;
           col = acc;
         }
 
         if (uBloomStrength > 0.001) {
-          col += texture2D(tBloom, vUv).rgb * uBloomStrength;
+          vec3 bTight = texture2D(tBloom, vUv).rgb;
+          vec3 bWide = texture2D(tBloomWide, vUv).rgb;
+          col += (bTight * 0.58 + bWide * 0.42) * uBloomStrength;
         }
 
-        col = linearToSrgb(acesFilm(col * uExposure));
-        gl_FragColor = vec4(col, 1.0);
+        // ACES filmic tone mapping
+        col = acesFilm(col * uExposure);
+
+        // Subtle cinematic split-tone color grading (cool shadows / warm highlights)
+        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        vec3 grade = mix(uGradeShadow, uGradeHighlight, smoothstep(0.18, 0.85, lum));
+        col *= grade;
+
+        // Restrained contrast & saturation
+        col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
+        float gl = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        col = clamp(mix(vec3(gl), col, uSaturation), 0.0, 1.0);
+
+        // Soft filmic vignette to frame the road without darkening gameplay sightlines
+        if (uVignette > 0.001) {
+          vec2 d = (vUv - 0.5) * vec2(1.18, 1.05);
+          float vig = 1.0 - smoothstep(0.55, 1.18, length(d)) * uVignette;
+          col *= vig;
+        }
+
+        gl_FragColor = vec4(linearToSrgb(col), 1.0);
       }
     `,
     uniforms: {
       tDiffuse: { value: null },
       tBloom: { value: null },
+      tBloomWide: { value: null },
       uTexel: { value: new T.Vector2(1 / 1280, 1 / 720) },
       uBloomStrength: { value: 0 },
       uMotionBlur: { value: 0 },
       uSteer: { value: 0 },
       uFxaa: { value: 0 },
       uExposure: { value: 1.1 },
+      uVignette: { value: 0.2 },
+      uContrast: { value: 1.08 },
+      uSaturation: { value: 1.12 },
+      uGradeShadow: { value: new T.Color(1, 1, 1) },
+      uGradeHighlight: { value: new T.Color(1, 1, 1) },
     },
     depthTest: false,
     depthWrite: false,
   });
 
   function disposePostTargets() {
-    if (sceneRT) {
-      sceneRT.dispose();
-      sceneRT = null;
+    for (const rt of [sceneRT, bloomA, bloomB, bloomC, bloomD]) {
+      if (rt) rt.dispose();
     }
-    if (bloomA) {
-      bloomA.dispose();
-      bloomA = null;
-    }
-    if (bloomB) {
-      bloomB.dispose();
-      bloomB = null;
-    }
+    sceneRT = bloomA = bloomB = bloomC = bloomD = null;
     rtW = rtH = 0;
     rtSamples = -1;
   }
 
   function needsPostPass() {
     const s = R.state.graphicsSettings;
-    return s.bloom || s.motionBlur || s.antiAliasing === "FXAA";
+    return (
+      s.bloom ||
+      s.motionBlur ||
+      s.antiAliasing === "FXAA" ||
+      R.state.graphicsPreset !== "Low"
+    );
   }
 
   function ensurePostTargets() {
@@ -460,17 +556,22 @@
     if (wantSamples > 0) opts.samples = wantSamples;
     sceneRT = new T.WebGLRenderTarget(w, h, opts);
 
-    const bw = Math.max(1, Math.floor(w / 4));
-    const bh = Math.max(1, Math.floor(h / 4));
     const bOpts = {
       type: rtType,
       minFilter: T.LinearFilter,
       magFilter: T.LinearFilter,
       depthBuffer: false,
     };
-    bloomA = new T.WebGLRenderTarget(bw, bh, bOpts);
-    bloomB = new T.WebGLRenderTarget(bw, bh, bOpts);
+    bloomA = new T.WebGLRenderTarget(Math.max(1, Math.floor(w / 4)), Math.max(1, Math.floor(h / 4)), bOpts);
+    bloomB = new T.WebGLRenderTarget(bloomA.width, bloomA.height, bOpts);
+    bloomC = new T.WebGLRenderTarget(Math.max(1, Math.floor(w / 8)), Math.max(1, Math.floor(h / 8)), bOpts);
+    bloomD = new T.WebGLRenderTarget(bloomC.width, bloomC.height, bOpts);
   }
+
+  const curGradeShadow = new T.Color(1, 1, 1);
+  const curGradeHighlight = new T.Color(1, 1, 1);
+  let curContrast = 1.08;
+  let curSaturation = 1.12;
 
   function renderFrame(motionAmount = 0, steerAmount = 0) {
     const tuning = R.getActiveTuning();
@@ -494,36 +595,58 @@
     R.lastSceneCalls = ren.info.render.calls;
     R.lastSceneTris = ren.info.render.triangles;
 
-    if (s.bloom && bloomA && bloomB) {
+    if (s.bloom && bloomA && bloomB && bloomC && bloomD) {
+      // Bright pass
       brightMat.uniforms.tDiffuse.value = sceneRT.texture;
       brightMat.uniforms.uThreshold.value = tuning.bloomThreshold;
       quadMesh.material = brightMat;
       ren.setRenderTarget(bloomA);
       ren.render(postScene, postCam);
 
-      const bw = bloomA.width;
-      const bh = bloomA.height;
+      // Tight bloom pass (1/4 res)
       quadMesh.material = blurMat;
-
       blurMat.uniforms.tDiffuse.value = bloomA.texture;
-      blurMat.uniforms.uDir.value.set(1.2 / bw, 0);
+      blurMat.uniforms.uDir.value.set(1.3 / bloomA.width, 0);
       ren.setRenderTarget(bloomB);
       ren.render(postScene, postCam);
 
       blurMat.uniforms.tDiffuse.value = bloomB.texture;
-      blurMat.uniforms.uDir.value.set(0, 1.2 / bh);
+      blurMat.uniforms.uDir.value.set(0, 1.3 / bloomA.height);
       ren.setRenderTarget(bloomA);
+      ren.render(postScene, postCam);
+
+      // Wide bloom pass (1/8 res) for soft cinematic halo
+      blurMat.uniforms.tDiffuse.value = bloomA.texture;
+      blurMat.uniforms.uDir.value.set(2.2 / bloomC.width, 0);
+      ren.setRenderTarget(bloomD);
+      ren.render(postScene, postCam);
+
+      blurMat.uniforms.tDiffuse.value = bloomD.texture;
+      blurMat.uniforms.uDir.value.set(0, 2.2 / bloomC.height);
+      ren.setRenderTarget(bloomC);
       ren.render(postScene, postCam);
     }
 
+    const gradeTarget = GRADE_PRESETS[R.state.weather] || GRADE_PRESETS.Sunset;
+    curGradeShadow.lerp(gradeTarget.shadow, 0.12);
+    curGradeHighlight.lerp(gradeTarget.highlight, 0.12);
+    curContrast += (gradeTarget.contrast - curContrast) * 0.12;
+    curSaturation += (gradeTarget.saturation - curSaturation) * 0.12;
+
     compositeMat.uniforms.tDiffuse.value = sceneRT.texture;
     compositeMat.uniforms.tBloom.value = bloomA ? bloomA.texture : null;
+    compositeMat.uniforms.tBloomWide.value = bloomC ? bloomC.texture : null;
     compositeMat.uniforms.uTexel.value.set(1 / rtW, 1 / rtH);
     compositeMat.uniforms.uBloomStrength.value = tuning.bloomStrength;
     compositeMat.uniforms.uMotionBlur.value = s.motionBlur ? motionAmount : 0;
     compositeMat.uniforms.uSteer.value = steerAmount;
     compositeMat.uniforms.uFxaa.value = s.antiAliasing === "FXAA" ? 1 : 0;
     compositeMat.uniforms.uExposure.value = ren.toneMappingExposure;
+    compositeMat.uniforms.uVignette.value = tuning.vignette || 0;
+    compositeMat.uniforms.uContrast.value = curContrast;
+    compositeMat.uniforms.uSaturation.value = curSaturation;
+    compositeMat.uniforms.uGradeShadow.value.copy(curGradeShadow);
+    compositeMat.uniforms.uGradeHighlight.value.copy(curGradeHighlight);
 
     quadMesh.material = compositeMat;
     ren.toneMapping = T.NoToneMapping;
@@ -536,7 +659,6 @@
     const scale = (R.state.graphicsSettings.resolutionScale || 100) / 100;
     const baseDpr = Math.min(devicePixelRatio || 1, 2);
     let dpr = baseDpr * scale;
-    // Prevent exceeding GPU max texture size or safe pixel budget on huge monitors
     const maxDim = Math.max(innerWidth || 1, innerHeight || 1);
     if (maxDim * dpr > maxTexSize * 0.9) dpr = (maxTexSize * 0.9) / maxDim;
     return Math.max(0.45, dpr);
@@ -580,81 +702,202 @@
     return tex;
   }
 
-  function texture(w, h, draw, track = true) {
+  function texture(w, h, draw, track = true, isColor = true) {
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
     draw(canvas.getContext("2d"), w, h);
     const tex = new T.CanvasTexture(canvas);
-    tex.colorSpace = T.SRGBColorSpace;
+    tex.colorSpace = isColor ? T.SRGBColorSpace : T.NoColorSpace;
     tex.wrapS = tex.wrapT = T.RepeatWrapping;
     return track ? registerTexture(tex) : tex;
   }
 
-  function grit(base, grain, lanes = true, size = 1024, track = true) {
-    return texture(
+  // Convert a grayscale height buffer (0..255) into a tileable tangent-space normal map
+  function buildNormalTexture(heights, size, strength = 2.0, track = false) {
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    const img = ctx.createImageData(size, size);
+    const d = img.data;
+    const mask = size - 1;
+    const pow2 = (size & mask) === 0;
+    const sample = (x, y) => {
+      const wx = pow2 ? x & mask : (x + size) % size;
+      const wy = pow2 ? y & mask : (y + size) % size;
+      return heights[wy * size + wx] / 255;
+    };
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const tl = sample(x - 1, y - 1);
+        const t = sample(x, y - 1);
+        const tr = sample(x + 1, y - 1);
+        const l = sample(x - 1, y);
+        const r = sample(x + 1, y);
+        const bl = sample(x - 1, y + 1);
+        const b = sample(x, y + 1);
+        const br = sample(x + 1, y + 1);
+        const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+        const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+        const inv = 1 / Math.hypot(dx, dy, 1);
+        const idx = (y * size + x) * 4;
+        d[idx] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+        d[idx + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+        d[idx + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const tex = new T.CanvasTexture(canvas);
+    tex.colorSpace = T.NoColorSpace;
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    return track ? registerTexture(tex) : tex;
+  }
+
+  // Full PBR map bundle (albedo, normalMap, roughnessMap) for asphalt, grass, and gravel
+  function buildPBRSurface(kind, size = 1024, track = false) {
+    const rng = R.createRng(kind === "asphalt" ? 101 : kind === "grass" ? 202 : 303);
+    const isRoad = kind === "asphalt";
+    const isGrass = kind === "grass";
+    const base = isRoad ? [68, 70, 76] : isGrass ? [76, 94, 46] : [108, 102, 92];
+    const grain = isRoad ? 38 : isGrass ? 44 : 48;
+    const heights = new Uint8Array(size * size);
+    const sScale = size / 1024;
+
+    const albedoCanvas = document.createElement("canvas");
+    albedoCanvas.width = albedoCanvas.height = size;
+    const actx = albedoCanvas.getContext("2d");
+    const aImg = actx.createImageData(size, size);
+
+    const roughCanvas = document.createElement("canvas");
+    roughCanvas.width = roughCanvas.height = size;
+    const rctx = roughCanvas.getContext("2d");
+    const rImg = rctx.createImageData(size, size);
+
+    const baseRough = isRoad ? 196 : isGrass ? 236 : 230;
+    for (let i = 0; i < size * size; i++) {
+      const n = (rng() + rng() - 1) * grain;
+      const sparkle = isRoad && rng() > 0.985 ? 28 : 0;
+      const pebble = !isRoad && rng() > 0.97 ? 20 : 0;
+      const h = Math.max(0, Math.min(255, 128 + n * 1.8 + sparkle + pebble));
+      heights[i] = h;
+      const idx = i * 4;
+      for (let c = 0; c < 3; c++) {
+        aImg.data[idx + c] = Math.max(
+          0,
+          Math.min(255, base[c] + n + sparkle + (isGrass && c === 1 ? 6 : 0)),
+        );
+      }
+      aImg.data[idx + 3] = 255;
+
+      const rv = Math.max(
+        40,
+        Math.min(255, baseRough - sparkle * 1.8 - n * 0.45),
+      );
+      rImg.data[idx] = rImg.data[idx + 1] = rImg.data[idx + 2] = rv;
+      rImg.data[idx + 3] = 255;
+    }
+    actx.putImageData(aImg, 0, 0);
+    rctx.putImageData(rImg, 0, 0);
+
+    if (isRoad) {
+      // Subtle tar repair seams & weathered asphalt patches
+      actx.strokeStyle = "rgba(18,18,22,0.42)";
+      rctx.strokeStyle = "rgb(115,115,115)";
+      for (let i = 0; i < 8; i++) {
+        let cx = rng() * size;
+        let cy = rng() * size;
+        actx.lineWidth = (1.5 + rng() * 2) * sScale;
+        rctx.lineWidth = actx.lineWidth * 1.8;
+        actx.beginPath();
+        rctx.beginPath();
+        actx.moveTo(cx, cy);
+        rctx.moveTo(cx, cy);
+        for (let s = 0; s < 7; s++) {
+          cx += (rng() - 0.5) * 90 * sScale;
+          cy += (rng() * 0.8 + 0.2) * 80 * sScale;
+          actx.lineTo(cx, cy);
+          rctx.lineTo(cx, cy);
+        }
+        actx.stroke();
+        rctx.stroke();
+      }
+      // Aggregate longitudinal streaking
+      const strokes = Math.round(4200 * ((size * size) / (1024 * 1024)));
+      for (let i = 0; i < strokes; i++) {
+        actx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.045)";
+        actx.fillRect(
+          rng() * size,
+          rng() * size,
+          (2 + rng() * 4) * sScale,
+          (8 + rng() * 46) * sScale,
+        );
+      }
+      // Polished tire-worn grooves (slightly darker & smoother in roughnessMap)
+      for (const lane of [1 / 6, 0.5, 5 / 6]) {
+        for (const side of [-1, 1]) {
+          const x = size * lane + side * 48 * sScale;
+          const gw = 40 * sScale;
+          const ga = actx.createLinearGradient(x - gw, 0, x + gw, 0);
+          ga.addColorStop(0, "rgba(0,0,0,0)");
+          ga.addColorStop(0.5, "rgba(0,0,0,0.28)");
+          ga.addColorStop(1, "rgba(0,0,0,0)");
+          actx.fillStyle = ga;
+          actx.fillRect(x - gw, 0, gw * 2, size);
+
+          const gr = rctx.createLinearGradient(x - gw, 0, x + gw, 0);
+          gr.addColorStop(0, "rgba(105,105,105,0)");
+          gr.addColorStop(0.5, "rgba(105,105,105,0.8)");
+          gr.addColorStop(1, "rgba(105,105,105,0)");
+          rctx.fillStyle = gr;
+          rctx.fillRect(x - gw, 0, gw * 2, size);
+        }
+      }
+    } else if (isGrass) {
+      // Soft macro turf blotches to eliminate visible tiling
+      for (let i = 0; i < 85; i++) {
+        const px = rng() * size;
+        const py = rng() * size;
+        const rad = (44 + rng() * 140) * sScale;
+        const g = actx.createRadialGradient(px, py, 8 * sScale, px, py, rad);
+        const warm = rng() > 0.44;
+        g.addColorStop(
+          0,
+          warm ? "rgba(122,134,58,0.18)" : "rgba(38,56,26,0.2)",
+        );
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        actx.fillStyle = g;
+        actx.beginPath();
+        actx.arc(px, py, rad, 0, Math.PI * 2);
+        actx.fill();
+      }
+    }
+
+    const map = new T.CanvasTexture(albedoCanvas);
+    map.colorSpace = T.SRGBColorSpace;
+    map.wrapS = map.wrapT = T.RepeatWrapping;
+
+    const roughnessMap = new T.CanvasTexture(roughCanvas);
+    roughnessMap.colorSpace = T.NoColorSpace;
+    roughnessMap.wrapS = roughnessMap.wrapT = T.RepeatWrapping;
+
+    const normalMap = buildNormalTexture(
+      heights,
       size,
-      size,
-      (ctx, w, h) => {
-        const pixels = ctx.createImageData(w, h);
-        for (let i = 0; i < w * h; i++) {
-          const noise = (Math.random() + Math.random() - 1) * grain;
-          const sparkle = lanes && Math.random() > 0.985 ? 24 : 0;
-          for (let c = 0; c < 3; c++) {
-            pixels.data[4 * i + c] = Math.max(
-              0,
-              Math.min(255, base[c] + noise + sparkle),
-            );
-          }
-          pixels.data[4 * i + 3] = 255;
-        }
-        ctx.putImageData(pixels, 0, 0);
-        const density = (w * h) / (1024 * 1024);
-        const strokes = Math.round((lanes ? 5500 : 3200) * density);
-        const sScale = w / 1024;
-        for (let i = 0; i < strokes; i++) {
-          ctx.fillStyle = Math.random() > 0.5 ? "#00000010" : "#ffffff0b";
-          ctx.fillRect(
-            Math.random() * w,
-            Math.random() * h,
-            (2 + Math.random() * 5) * sScale,
-            Math.random() * (lanes ? 54 : 28) * sScale,
-          );
-        }
-        if (lanes) {
-          for (const lane of [1 / 6, 0.5, 5 / 6]) {
-            for (const side of [-1, 1]) {
-              const x = w * lane + side * 48 * sScale;
-              const gw = 36 * sScale;
-              const g = ctx.createLinearGradient(x - gw, 0, x + gw, 0);
-              g.addColorStop(0, "#0000");
-              g.addColorStop(0.5, "#0003");
-              g.addColorStop(1, "#0000");
-              ctx.fillStyle = g;
-              ctx.fillRect(x - gw, 0, gw * 2, h);
-            }
-          }
-        } else {
-          for (let i = 0; i < 80; i++) {
-            const px = Math.random() * w;
-            const py = Math.random() * h;
-            const r = (40 + Math.random() * 140) * sScale;
-            const g = ctx.createRadialGradient(px, py, 8 * sScale, px, py, r);
-            const warm = Math.random() > 0.45;
-            g.addColorStop(
-              0,
-              warm ? "rgba(116,128,58,0.16)" : "rgba(42,60,28,0.18)",
-            );
-            g.addColorStop(1, "rgba(0,0,0,0)");
-            ctx.fillStyle = g;
-            ctx.beginPath();
-            ctx.arc(px, py, r, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      },
+      isRoad ? 1.85 : isGrass ? 1.35 : 2.3,
       track,
     );
+
+    if (track) {
+      registerTexture(map);
+      registerTexture(roughnessMap);
+    }
+    return { map, roughnessMap, normalMap };
+  }
+
+  function grit(base, grain, lanes = true, size = 1024, track = true) {
+    return buildPBRSurface(lanes ? "asphalt" : "grass", size, track).map;
   }
 
   function setWeather(n) {
@@ -668,23 +911,22 @@
     sky.material.color.setHex(tint);
     scene.fog.color.setHex(fog);
     scene.fog.far = far * tuning.distance.fogScale;
-    scene.fog.near = Math.min(48, scene.fog.far * 0.24);
+    scene.fog.near = Math.min(44, scene.fog.far * 0.22);
     cam.far = tuning.distance.camFar;
     cam.updateProjectionMatrix();
 
     sun.color.setHex(light);
     sun.intensity = power;
     hemi.intensity = ambient;
-    rim.intensity =
-      tuning.env.headlights
-        ? n === "Night"
-          ? 0.42
-          : n === "Thunderstorm"
-            ? 0.62
-            : 0.72
-        : 0.25;
+    rim.intensity = tuning.env.headlights
+      ? n === "Night"
+        ? 0.48
+        : n === "Thunderstorm"
+          ? 0.66
+          : 0.72
+      : 0.25;
     rim.color.setHex(
-      n === "Sunset" ? 0x7b96ff : n === "Night" ? 0x5c84d6 : 0xcbe2ff,
+      n === "Sunset" ? 0x7b96ff : n === "Night" ? 0x4b94c9 : 0xcbe2ff,
     );
     scene.environmentIntensity = env * tuning.reflection.envScale;
 
@@ -693,48 +935,74 @@
       sunGlowMat.color.setHex(0xfff1cf);
       sunGlowMat.opacity = 0.75;
       sunGlow.scale.set(220, 220, 1);
+      sunHaze.visible = tuning.volumetricIntensity > 0;
+      horizonGlowMat.color.setHex(0xd8ecff);
+      horizonGlowMat.opacity = 0.35 * tuning.volumetricIntensity;
     } else if (n === "Sunset") {
       sunGlow.visible = true;
       sunGlowMat.color.setHex(0xff9d5c);
       sunGlowMat.opacity = 0.95;
       sunGlow.scale.set(320, 320, 1);
+      sunHaze.visible = tuning.volumetricIntensity > 0;
+      horizonGlowMat.color.setHex(0xff8e52);
+      horizonGlowMat.opacity = 0.62 * tuning.volumetricIntensity;
     } else if (n === "Night") {
       sunGlow.visible = true;
       sunGlowMat.color.setHex(0x9fb8ff);
-      sunGlowMat.opacity = 0.34;
-      sunGlow.scale.set(130, 130, 1);
+      sunGlowMat.opacity = 0.36;
+      sunGlow.scale.set(140, 140, 1);
+      sunHaze.visible = false;
     } else {
       sunGlow.visible = false;
+      sunHaze.visible = false;
     }
 
     const stormWeather = n === "Thunderstorm";
     const activeRain = stormWeather && s.weatherEffects;
+    R.state.targetWetness = activeRain ? 1.0 : 0.0;
     if (R.rain) R.rain.visible = activeRain;
     if (R.road) {
-      R.road.roughnessMap = activeRain ? R.puddleMap : null;
-      R.road.roughness = activeRain ? 1.0 : 0.52;
-      R.road.metalness = activeRain ? 0.74 : 0.14;
-      R.road.bumpScale = activeRain ? 0.022 : s.textureQuality === "Low" ? 0 : 0.036;
+      R.road.roughnessMap = activeRain ? R.puddleMap : R.asphaltRoughness || null;
+      R.road.roughness = activeRain ? 1.0 : 0.86;
+      R.road.metalness = activeRain ? 0.58 : 0.08;
       R.road.envMapIntensity =
-        (activeRain ? 2.9 : 1.3) * tuning.reflection.envScale;
+        (activeRain ? 3.1 : 1.35) * tuning.reflection.envScale;
       R.road.needsUpdate = true;
+    }
+    if (R.roadShaderUniforms) {
+      R.roadShaderUniforms.uRipples.value =
+        activeRain && tuning.env.wetRipples ? 1.0 : 0.0;
     }
     if (R.towerMat) {
       R.towerMat.emissiveIntensity =
-        n === "Night" ? 1.95 : n === "Sunset" ? 0.45 : 0.1;
+        n === "Night" ? 2.1 : n === "Sunset" ? 0.52 : 0.12;
     }
     if (R.lamp) {
       R.lamp.color.setHex(
         n === "Night" || stormWeather ? 0xffe6a8 : 0xffd78e,
       );
     }
+    const lowLight = n === "Night" || stormWeather || n === "Sunset";
     if (R.lampGlows) {
-      R.lampGlows.visible =
-        tuning.env.lampGlows &&
-        (n === "Night" || stormWeather || n === "Sunset");
+      R.lampGlows.visible = tuning.env.lampGlows && lowLight;
+    }
+    if (R.lampBeams) {
+      R.lampBeams.visible =
+        tuning.volumetricIntensity > 0 && (n === "Night" || stormWeather || n === "Sunset");
+      if (R.lampBeamMat) {
+        R.lampBeamMat.opacity =
+          (n === "Night" ? 0.16 : stormWeather ? 0.12 : 0.055) *
+          tuning.volumetricIntensity;
+      }
+    }
+    if (R.headBeams) {
+      R.headBeams.visible =
+        tuning.volumetricIntensity > 0 &&
+        tuning.env.headlights &&
+        (n === "Night" || stormWeather);
     }
     head.intensity =
-      tuning.env.headlights && (n === "Night" || stormWeather) ? 148 : 0;
+      tuning.env.headlights && (n === "Night" || stormWeather) ? 165 : 0;
     envDirty = true;
     R.state.needsRender = true;
     if (R.markOption) R.markOption("weather", n);
@@ -762,17 +1030,15 @@
     const pt = tuning.particle;
     const rf = tuning.reflection;
 
-    // Tone mapping exposure tailored per quality level
     ren.toneMappingExposure =
       R.state.graphicsPreset === "Ultra"
-        ? 1.14
+        ? 1.15
         : R.state.graphicsPreset === "High"
-          ? 1.1
+          ? 1.11
           : R.state.graphicsPreset === "Medium"
-            ? 1.06
+            ? 1.07
             : 1.02;
 
-    // Shadows (dispose old map when size/type changes)
     const desiredType =
       sh.type === "Basic"
         ? T.BasicShadowMap
@@ -800,7 +1066,6 @@
     }
     ren.shadowMap.needsUpdate = true;
 
-    // Texture quality (rebuilds procedural asphalt/grass/gravel cleanly only on change)
     const texChanged = appliedTexQuality !== next.textureQuality;
     appliedTexQuality = next.textureQuality;
     if (texChanged && R.rebuildWorldTextures) {
@@ -824,7 +1089,6 @@
       if (dirty) tex.needsUpdate = true;
     }
 
-    // Environment detail
     if (R.treeMeshes) {
       for (const mesh of R.treeMeshes) {
         const full = mesh.userData.fullCount || 0;
@@ -835,18 +1099,29 @@
       const full = R.towerMesh.userData.fullCount || 0;
       R.towerMesh.count = Math.max(1, Math.round(full * env.towerRatio));
     }
+    if (R.shrubMesh) {
+      const full = R.shrubMesh.userData.fullCount || 0;
+      R.shrubMesh.count = Math.round(full * env.shrubRatio);
+      R.shrubMesh.visible = env.shrubRatio > 0;
+    }
+    if (R.chevronMesh) {
+      const full = R.chevronMesh.userData.fullCount || 0;
+      R.chevronMesh.count = Math.max(1, Math.round(full * env.chevronRatio));
+    }
+    if (R.roofMesh) {
+      const full = R.roofMesh.userData.fullCount || 0;
+      R.roofMesh.count = Math.round(full * env.towerRatio);
+    }
+    if (R.grandstands) R.grandstands.visible = env.grandstands;
     if (R.mountains) R.mountains.visible = env.mountains;
 
-    // Rain particle draw range
     if (R.rainGeo && R.maxRainCount) {
       const count = Math.min(R.maxRainCount, pt.rainCount);
       R.rainGeo.setDrawRange(0, count * 2);
     }
 
-    // Car material simplification vs PBR glossy reflections
     if (R.setCarQuality) R.setCarQuality(tuning);
 
-    // Reflection pipeline
     if (rf.mode === "live") {
       ensureCubeCam(tuning.cubeSizeOverride || rf.cubeSize);
     } else {
@@ -870,9 +1145,11 @@
   R.sun = sun;
   R.rim = rim;
   R.head = head;
+  R.nitroLight = nitroLight;
   R.sky = sky;
   R.sunGlow = sunGlow;
   R.sunGlowMat = sunGlowMat;
+  R.sunHaze = sunHaze;
   R.resize = resize;
   R.renderFrame = renderFrame;
   R.refreshLiveReflections = refreshLiveReflections;
@@ -883,6 +1160,8 @@
   R.add = add;
   R.registerTexture = registerTexture;
   R.texture = texture;
+  R.buildNormalTexture = buildNormalTexture;
+  R.buildPBRSurface = buildPBRSurface;
   R.grit = grit;
   R.radialGlowTexture = radialGlowTexture;
   R.setWeather = setWeather;

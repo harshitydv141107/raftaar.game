@@ -20,7 +20,9 @@
     hemi,
     sun,
     sunGlow,
+    sunHaze,
     head,
+    nitroLight,
     sky,
     cans,
     zoo,
@@ -42,6 +44,8 @@
     spawnSparks,
     spawnSmoke,
     spawnDust,
+    spawnSplash,
+    spawnSpray,
     stepCrashFX,
     resetCrashFX,
     showNotice,
@@ -62,6 +66,11 @@
   const pairCooldown = new Map();
   let lapLayouts = {};
   let dustTimer = 0;
+  let sprayTimer = 0;
+  let splashTimer = 0;
+  let camBoostOffset = 0;
+  let prevPlayerSpeed = 0;
+  let accelKick = 0;
 
   function generateNitroLayout() {
     const startPad = Math.min(60, LEN * 0.055);
@@ -329,6 +338,11 @@
     pairCooldown.clear();
     resetCrashFX();
     dustTimer = 0;
+    sprayTimer = 0;
+    splashTimer = 0;
+    camBoostOffset = 0;
+    prevPlayerSpeed = 0;
+    accelKick = 0;
     state.shake = 0;
     state.flash = 0;
     resetNitroSpawns();
@@ -413,6 +427,14 @@
       dustTimer = me.boost ? 0.045 : 0.08;
       spawnDust(at(me.d - 2.3, me.x - 0.8).p, onCurb ? 0.9 : 0.6);
       spawnDust(at(me.d - 2.3, me.x + 0.8).p, onCurb ? 0.9 : 0.6);
+    }
+
+    // Wet-road wheel water spray when driving fast during rain
+    sprayTimer -= dt;
+    if (state.wetness > 0.25 && me.s > 22 && sprayTimer <= 0) {
+      sprayTimer = 0.055;
+      spawnSpray(at(me.d - 2.4, me.x - 0.85).p, 0.72 * state.wetness);
+      spawnSpray(at(me.d - 2.4, me.x + 0.85).p, 0.72 * state.wetness);
     }
 
     setEngine(45 + (me.s % 21) * 5 + me.s, 0.06);
@@ -630,13 +652,20 @@
       state.weather === "Night" ||
       state.weather === "Thunderstorm" ||
       state.weather === "Sunset";
+    const headLightOn =
+      tuning.env.headlights &&
+      (state.weather === "Night" || state.weather === "Thunderstorm");
     const braking = racing && (keys.has("ArrowDown") || keys.has("KeyS"));
     if (body.userData.tails) {
       body.userData.tails.visible = lowLight || braking;
-      const tailScale = braking ? 1.4 : 1.0;
+      const tailScale = braking ? 1.45 : 1.0;
       body.userData.tails.children.forEach((sp) =>
         sp.scale.set(0.95 * tailScale, 0.52 * tailScale, 1),
       );
+    }
+    if (body.userData.heads) {
+      body.userData.heads.visible =
+        headLightOn && tuning.volumetricIntensity > 0;
     }
     if (body.userData.flames) {
       const boosting = racing && state.me.boost;
@@ -647,11 +676,16 @@
           f.scale.set(1, 1, flicker),
         );
       }
+      if (nitroLight) {
+        nitroLight.intensity = boosting ? 14 + Math.random() * 6 : 0;
+        if (boosting) nitroLight.position.copy(at(d - 2.8, x).p).setY(0.8);
+      }
     }
     for (const o of state.opponents) {
       o.m.visible = racing && o.finish === Infinity;
       if (!o.m.visible) continue;
       if (o.m.userData.tails) o.m.userData.tails.visible = lowLight;
+      if (o.m.userData.heads) o.m.userData.heads.visible = headLightOn && tuning.volumetricIntensity > 0;
       if (o.m.userData.flames) o.m.userData.flames.visible = false;
       if (o.crashTimer > 0) {
         const q = at(o.d + o.crashD, o.crashX);
@@ -704,19 +738,47 @@
     sun.position.copy(pos).add(sunOffset);
     refreshLiveReflections(now);
 
+    // Smooth weather wetness transition + animated GPU ripple clock
+    const targetWet = state.targetWetness || 0;
+    state.wetness += (targetWet - state.wetness) * (1 - Math.exp(-rDt * 1.4));
+    if (R.roadShaderUniforms) {
+      R.roadShaderUniforms.uWetness.value = state.wetness;
+      R.roadShaderUniforms.uTime.value = now * 0.001;
+    }
+
+    // Subtle aviation beacon pulse on tall skyscrapers
+    if (R.beaconGroup && R.beaconGroup.visible) {
+      const pulse = Math.sin(now * 0.0038) > 0.35 ? 1.0 : 0.12;
+      R.beaconGroup.children.forEach((sp) => {
+        sp.scale.setScalar(pulse * 2.6);
+      });
+    }
+
     if (rain.visible && !state.paused) {
       rain.position.copy(pos);
+      const speedTilt = racing ? Math.min(2.2, state.me.s / 26) : 0.3;
       const activeRain = Math.min(maxRainCount, tuning.particle.rainCount);
-      for (let i = 1; i < activeRain * 6; i += 6) {
-        rainPoints[i] -= rDt * 31;
-        if (rainPoints[i] < 0) rainPoints[i] += 26;
-        rainPoints[i + 3] = rainPoints[i] - 0.9;
+      for (let i = 0; i < activeRain * 6; i += 6) {
+        rainPoints[i + 1] -= rDt * (30 + speedTilt * 8);
+        if (rainPoints[i + 1] < 0) rainPoints[i + 1] += 26;
+        rainPoints[i + 3] = rainPoints[i] + 0.12 + speedTilt * 0.18;
+        rainPoints[i + 4] = rainPoints[i + 1] - (0.9 + speedTilt * 0.35);
       }
       rainGeo.attributes.position.needsUpdate = true;
-      if (Math.random() < rDt / 7) state.flash = 0.16;
+
+      // Ground rain splashes near the camera/track
+      splashTimer -= rDt;
+      if (splashTimer <= 0 && tuning.particle.fxScale > 0.25) {
+        splashTimer = 0.032 / Math.max(0.4, tuning.particle.fxScale);
+        const sd = d + (Math.random() - 0.15) * 42;
+        const sx = (Math.random() * 2 - 1) * 11;
+        spawnSplash(at(sd, sx).p, 0.9);
+      }
+
+      if (Math.random() < rDt / 7) state.flash = 0.18;
       state.flash = Math.max(0, state.flash - rDt);
       hemi.intensity = R.WEATHER_MODES[state.weather][4] + state.flash * 10;
-      sun.intensity = R.WEATHER_MODES[state.weather][3] + state.flash * 16;
+      sun.intensity = R.WEATHER_MODES[state.weather][3] + state.flash * 18;
     }
 
     if (cam.view?.enabled) cam.clearViewOffset();
@@ -724,8 +786,13 @@
     if (racing) {
       updateHUD();
       state.cameraX += (x - state.cameraX) * (1 - Math.exp(-rDt * 8));
-      cam.position.copy(at(d - 8.6, state.cameraX * 0.9).p).setY(3.05);
-      cam.lookAt(at(d + 11, state.cameraX * 0.9).p.setY(0.88));
+      const accel = (state.me.s - prevPlayerSpeed) / Math.max(rDt, 0.008);
+      prevPlayerSpeed = state.me.s;
+      accelKick += (clamp(accel * 0.012, 0.45) - accelKick) * (1 - Math.exp(-rDt * 5));
+      camBoostOffset += ((state.me.boost ? -0.95 : 0) - camBoostOffset) * (1 - Math.exp(-rDt * 4.5));
+      const chaseDist = 8.6 - camBoostOffset + accelKick * 0.35;
+      cam.position.copy(at(d - chaseDist, state.cameraX * 0.9).p).setY(3.05 - accelKick * 0.08);
+      cam.lookAt(at(d + 11.5, state.cameraX * 0.9).p.setY(0.88 + accelKick * 0.05));
       if (tuning.env.cameraRoll > 0) {
         cam.rotateZ(
           -state.steer * tuning.env.cameraRoll * Math.min(1, state.me.s / 28),
@@ -737,8 +804,9 @@
         cam.position.y += (Math.random() - 0.5) * amt * 0.7;
         cam.position.z += (Math.random() - 0.5) * amt;
       }
-      cam.fov +=
-        ((state.me.boost ? 79 : 60) - cam.fov) * (1 - Math.exp(-rDt * 5));
+      const speedFov = Math.min(4, Math.max(0, (state.me.s - 30) / 8));
+      const targetFov = state.me.boost ? 78 : 60 + speedFov;
+      cam.fov += (targetFov - cam.fov) * (1 - Math.exp(-rDt * 5));
       motionAmount =
         Math.max(0, (state.me.s - 26) / (MAX_SPEED * 1.4)) *
         (state.me.boost ? 1.0 : 0.42);
@@ -773,6 +841,9 @@
     if (sunGlow.visible) {
       sunDir.copy(sunOffset).normalize().multiplyScalar(780);
       sunGlow.position.copy(cam.position).add(sunDir);
+      if (sunHaze && sunHaze.visible) {
+        sunHaze.position.copy(cam.position).add(sunDir).setY(sunDir.y * 0.35 + cam.position.y);
+      }
     }
     state.needsRender = false;
 

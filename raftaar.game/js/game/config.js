@@ -23,6 +23,17 @@
     return u;
   };
 
+  // Deterministic seeded PRNG (Mulberry32) for reproducible procedural generation
+  R.createRng = (seed = 1337) => {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+
   R.CONSTANTS = {
     MAX_SPEED: 62,
     CAR_LEN: 4.8,
@@ -214,8 +225,13 @@
       Low: {
         treeRatio: 0.35,
         towerRatio: 0.42,
+        shrubRatio: 0.0,
+        chevronRatio: 0.4,
         mountains: false,
         lampGlows: false,
+        volumetrics: "Off",
+        wetRipples: false,
+        grandstands: false,
         animalDist: 45,
         headlights: false,
         cameraRoll: 0.008,
@@ -223,8 +239,13 @@
       Medium: {
         treeRatio: 0.68,
         towerRatio: 0.75,
+        shrubRatio: 0.45,
+        chevronRatio: 0.75,
         mountains: true,
         lampGlows: true,
+        volumetrics: "Low",
+        wetRipples: true,
+        grandstands: true,
         animalDist: 85,
         headlights: true,
         cameraRoll: 0.018,
@@ -232,8 +253,13 @@
       High: {
         treeRatio: 1.0,
         towerRatio: 1.0,
+        shrubRatio: 1.0,
+        chevronRatio: 1.0,
         mountains: true,
         lampGlows: true,
+        volumetrics: "High",
+        wetRipples: true,
+        grandstands: true,
         animalDist: 155,
         headlights: true,
         cameraRoll: 0.028,
@@ -352,6 +378,8 @@
     lapStart: 0,
     shake: 0,
     flash: 0,
+    wetness: 0,
+    targetWetness: 0,
     countdown: 0,
     needsRender: false,
     benchmarking: false,
@@ -369,9 +397,12 @@
       particle: R.GRAPHICS_TABLES.particle[s.particleQuality],
       env: R.GRAPHICS_TABLES.env[s.envDetail],
       distance: R.GRAPHICS_TABLES.distance[s.renderDistance],
-      bloomStrength: !s.bloom ? 0 : isUltra ? 0.52 : R.state.graphicsPreset === "Medium" ? 0.22 : 0.36,
-      bloomThreshold: isUltra ? 0.8 : R.state.graphicsPreset === "Medium" ? 1.02 : 0.9,
+      bloomStrength: !s.bloom ? 0 : isUltra ? 0.56 : R.state.graphicsPreset === "Medium" ? 0.22 : 0.38,
+      bloomThreshold: isUltra ? 0.8 : R.state.graphicsPreset === "Medium" ? 1.04 : 0.9,
+      vignette: R.state.graphicsPreset === "Low" ? 0.0 : isUltra ? 0.28 : R.state.graphicsPreset === "Medium" ? 0.14 : 0.2,
       cubeSizeOverride: isUltra && s.reflectionQuality === "High" ? 512 : 0,
+      volumetricIntensity:
+        s.envDetail === "Low" ? 0 : isUltra ? 1.25 : s.envDetail === "Medium" ? 0.55 : 0.9,
     };
   };
 
