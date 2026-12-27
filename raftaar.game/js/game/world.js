@@ -534,9 +534,33 @@
         i === 2 ||
         (gateLevel === 1 && i === 4);
     });
-    lampGlowGroup.children.forEach((sp) => {
-      sp.visible = sp.position.distanceToSquared(pos) < near * near * 2;
-    });
+    if (lampGlowGroup.visible) {
+      const lampRangeSq = near * near * 2;
+      for (const sp of lampGlowGroup.children) {
+        sp.visible = sp.position.distanceToSquared(pos) < lampRangeSq;
+      }
+    }
+  };
+
+  R.sceneryStats = () => {
+    let visibleInstances = 0;
+    let totalInstances = 0;
+    for (const b of batches) {
+      totalInstances += b.items.length;
+      for (const m of b.meshes) visibleInstances += m.count;
+    }
+    let towersVisible = 0;
+    for (const tw of groups.Buildings.children) {
+      if (tw.visible) towersVisible++;
+    }
+    return {
+      visibleInstances,
+      culledInstances: Math.max(0, totalInstances - visibleInstances),
+      totalInstances,
+      batches: batches.length,
+      towersVisible,
+      towersTotal: groups.Buildings.children.length,
+    };
   };
 
   const cube = new T.BoxGeometry();

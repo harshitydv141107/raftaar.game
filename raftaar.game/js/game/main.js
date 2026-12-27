@@ -131,9 +131,11 @@
     return out;
   }
 
+  const scratchPt = new T.Vector3();
+  const scratchTan = new T.Vector3();
   function placeBottleMesh(c) {
-    const o = at(c.d, c.x);
-    c.m.position.set(o.p.x, 0.4, o.p.z);
+    R.trackPoint(c.d, c.x, scratchPt);
+    c.m.position.set(scratchPt.x, 0.4, scratchPt.z);
   }
 
   function resetNitroSpawns() {
@@ -193,7 +195,7 @@
     o.vx = 0;
     o.wobble = 0;
     o.wobbleVel = 0;
-    const wp = at(o.d, o.x).p;
+    const wp = R.trackPoint(o.d, o.x, scratchPt);
     spawnSparks(wp, 30, 18);
     spawnSmoke(wp, 10, 1.5);
   }
@@ -289,7 +291,7 @@
           intensity = Math.min(1.1, 0.4 + relVx / 20);
         }
 
-        const midP = at(a.d + dd * 0.5, (a.x + b.x) * 0.5).p;
+        const midP = R.trackPoint(a.d + dd * 0.5, (a.x + b.x) * 0.5, scratchPt);
         spawnSparks(midP, 12, 11);
         if (i === 0) {
           state.shake = Math.max(state.shake, 0.2 + intensity * 0.28);
@@ -381,6 +383,7 @@
     resetCrashFX();
     chase.d = NaN;
     dustTimer = 0;
+    splashTimer = 0;
     state.shake = 0;
     state.flash = 0;
     resetNitroSpawns();
@@ -525,11 +528,10 @@
         o.smokeTick -= dt;
         if (o.smokeTick <= 0) {
           o.smokeTick = 0.09;
-          spawnSmoke(
-            at(o.d + o.crashD, o.crashX).p.setY(Math.max(0.3, o.crashY)),
-            1,
-            1.0,
+          R.trackPoint(o.d + o.crashD, o.crashX, scratchPt).setY(
+            Math.max(0.3, o.crashY),
           );
+          spawnSmoke(scratchPt, 1, 1.0);
         }
         if (o.crashTimer <= 0) {
           o.crashTimer = 0;
@@ -585,6 +587,7 @@
   const sight = new T.Vector3();
   const step = 1 / 90;
   let splashTimer = 0;
+  let lastBeaconScale = -1;
   let previous,
     lastRender,
     deadline,
@@ -796,9 +799,10 @@
           o.m.userData.tails.visible = lowLight && lod < 2;
         if (o.m.userData.flames) o.m.userData.flames.visible = false;
         if (o.crashTimer > 0) {
-          const q = at(o.d + o.crashD, o.crashX);
-          o.m.position.set(q.p.x, q.p.y + o.crashY, q.p.z);
-          o.m.rotation.set(o.crashRotX, q.h + o.crashRotY, o.crashRotZ);
+          R.trackPoint(o.d + o.crashD, o.crashX, scratchPt, scratchTan);
+          const qh = Math.atan2(-scratchTan.x, -scratchTan.z);
+          o.m.position.set(scratchPt.x, scratchPt.y + o.crashY, scratchPt.z);
+          o.m.rotation.set(o.crashRotX, qh + o.crashRotY, o.crashRotZ);
         } else {
           place(o.m, opponentD, o.x, -o.wobble);
           o.m.rotation.x = 0;
@@ -811,6 +815,7 @@
 
       const curLapVis = Math.floor(d / LEN);
       const modDVis = ((d % LEN) + LEN) % LEN;
+      const fogFarSq = scene.fog.far * scene.fog.far;
       for (const c of cans) {
         if (!racing) {
           c.m.visible = false;
@@ -825,8 +830,9 @@
           modDVis > LEN * 0.55 &&
           ahead > 0 &&
           ahead < 460;
-        c.m.visible = (thisLapReady || nextLapIncoming) &&
-          c.m.position.distanceToSquared(body.position) < scene.fog.far ** 2;
+        c.m.visible =
+          (thisLapReady || nextLapIncoming) &&
+          c.m.position.distanceToSquared(body.position) < fogFarSq;
         c.m.rotation.y = now / 400;
       }
 
@@ -858,24 +864,28 @@
         R.roadUniforms.uTime.value = now * 0.001;
       }
 
-      // Pulse aviation warning beacons on tall skyline towers
-      if (R.beaconGroup && R.beaconGroup.children.length) {
-        const pulse = Math.sin(now * 0.0038) > 0.35 ? 1.0 : 0.14;
-        for (const sp of R.beaconGroup.children) sp.scale.setScalar(pulse * 2.5);
+      // Pulse aviation warning beacons on tall skyline towers (skip if unchanged/hidden)
+      if (R.beaconGroup && R.beaconGroup.visible && R.beaconGroup.children.length) {
+        const pulse = Math.sin(now * 0.0038) > 0.35 ? 2.5 : 0.35;
+        if (pulse !== lastBeaconScale) {
+          lastBeaconScale = pulse;
+          for (const sp of R.beaconGroup.children) sp.scale.setScalar(pulse);
+        }
       }
 
       if (rain.visible && (!state.paused || preview)) {
         rain.position.copy(pos);
         const speedTilt = racing ? Math.min(2.2, state.me.s / 26) : 0.3;
+        const fallStep = rDt * (30 + speedTilt * 7);
+        const dxTilt = 0.12 + speedTilt * 0.16;
+        const baseLen = (tuning.realistic ? 0.5 : 0.9) + speedTilt * 0.28;
         const activeRain = tuning.particle.rainCount;
         for (let i = 0; i < activeRain * 6; i += 6) {
-          rainPoints[i + 1] -= rDt * (30 + speedTilt * 7);
-          if (rainPoints[i + 1] < 0) rainPoints[i + 1] += 26;
-          rainPoints[i + 3] = rainPoints[i] + 0.12 + speedTilt * 0.16;
-          rainPoints[i + 4] =
-            rainPoints[i + 1] -
-            (tuning.realistic ? 0.36 + 0.095 * (i % 7) : 0.9) -
-            speedTilt * 0.28;
+          let y = rainPoints[i + 1] - fallStep;
+          if (y < 0) y += 26;
+          rainPoints[i + 1] = y;
+          rainPoints[i + 3] = rainPoints[i] + dxTilt;
+          rainPoints[i + 4] = y - baseLen;
         }
         rainGeo.attributes.position.needsUpdate = true;
 

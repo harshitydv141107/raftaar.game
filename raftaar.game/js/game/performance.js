@@ -161,5 +161,19 @@
     R.showNotice("");
   });
 
-  R.performance = { begin, end, sample, reset, stats };
+  function diagnostics() {
+    return {
+      pool: R.fxStats?.() || null,
+      scenery: R.sceneryStats?.() || null,
+      audio: R.audioStats?.() || null,
+      memory: { ...renderer.info.memory },
+      render: {
+        calls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+      },
+      adaptiveLevel: R.getActiveTuning().level,
+    };
+  }
+
+  R.performance = { begin, end, sample, reset, stats, diagnostics };
 })();
