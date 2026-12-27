@@ -248,8 +248,16 @@ class RaceServer(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     use_https = '--http' not in sys.argv
+    bind_port = 0
+    if '--port' in sys.argv:
+        idx = sys.argv.index('--port')
+        if idx + 1 < len(sys.argv):
+            try:
+                bind_port = int(sys.argv[idx + 1])
+            except ValueError:
+                bind_port = 0
     ip = local_ip()
-    with RaceHTTPServer(('0.0.0.0', 0), RaceServer) as server:
+    with RaceHTTPServer(('0.0.0.0', bind_port), RaceServer) as server:
         scheme = 'http'
         if use_https:
             try:

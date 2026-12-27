@@ -995,12 +995,6 @@
           tuning.volumetricIntensity;
       }
     }
-    if (R.headBeams) {
-      R.headBeams.visible =
-        tuning.volumetricIntensity > 0 &&
-        tuning.env.headlights &&
-        (n === "Night" || stormWeather);
-    }
     head.intensity =
       tuning.env.headlights && (n === "Night" || stormWeather) ? 165 : 0;
     envDirty = true;
