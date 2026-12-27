@@ -61,10 +61,11 @@
     $("perf").hidden = !state.perfOverlay || name === "home";
     R.resetClock?.();
     R.performance.reset();
-    if (name === "connect") R.loadGrid().catch(() => {});
+    if (name === "connect") R.loadGrid(undefined, true).catch(() => {});
     if (name === "finish") R.resetCrashFX();
     muteEngine();
     state.paused = false;
+    R.syncMusic(name === "race");
     keys.clear();
     $("paused").hidden = true;
     closeGraphicsMenu();
@@ -98,6 +99,7 @@
     )
       return;
     state.paused = !state.paused;
+    R.syncMusic();
     if (!state.paused) {
       state.phoneRace = !!window.phoneStatus?.().connected;
       $("disconnect").hidden = true;
@@ -118,9 +120,9 @@
     selected.ready.then(() => {
       if (state.body !== selected) return;
       $("car-progress").textContent = selected.levels ? "" : "Car unavailable";
-      if (state.page === "garage" && !state.contextLost) {
+      if (selected.levels && state.page === "garage" && !state.contextLost) {
         R.releaseGrid();
-        R.renderer.compile(selected, R.cam, scene);
+        R.prepareCar(selected.levels[0]);
       }
     });
     state.needsRender = true;
@@ -571,6 +573,7 @@
     const g = groups[key];
     const b = option("props", label, key, () => {
       g.visible = !g.visible;
+      R.markEnvDirty();
       b.setAttribute("aria-pressed", g.visible);
       state.needsRender = true;
     });
@@ -701,19 +704,22 @@
     }
     write("clock", R.formatTime(Math.max(state.elapsed, 0)));
     write("speed", Math.round(me.s * 3.6));
+    const maxNitro = R.CONSTANTS.NITRO_MAX;
     if (lastNitro !== me.nitro) {
       lastNitro = me.nitro;
-      $("fill").style.width = me.nitro * 20 + "%";
-      $("fill").style.background =
-        me.nitro >= R.CONSTANTS.NITRO_MAX || me.boost ? "#ff723f" : "#68e9ff";
+      $("fill").style.transform = "scaleX(" + me.nitro / maxNitro + ")";
+      $("bar").setAttribute("aria-valuenow", me.nitro.toFixed(2));
+      $("nitro-panel").classList.toggle("ready", me.nitro >= maxNitro);
+      $("nitro-panel").classList.toggle("active", me.boost);
+      write("nitro-count", Math.ceil(me.nitro) + " / " + maxNitro);
     }
     write(
       "nitro",
       me.boost
         ? "BOOSTING"
-        : me.nitro >= R.CONSTANTS.NITRO_MAX
+        : me.nitro >= maxNitro
           ? "BOOST READY"
-          : "BOOST",
+          : "NITRO",
     );
     mc.clearRect(0, 0, 210, 210);
     mc.stroke(path);

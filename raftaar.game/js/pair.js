@@ -61,6 +61,7 @@ function phoneStatus() {
 }
 function disconnectPhone() {
   lastInput = -Infinity;
+  lastPause = undefined;
   remoteInput = neutral;
   latency = null;
   const game = window.Raftaar;
@@ -86,17 +87,19 @@ function receive(data) {
     boost: data.boost === true,
     brake: data.brake === true,
   };
+  const justConnected = !phoneStatus().connected;
   lastInput = performance.now();
   echo = data.sent;
   latency = Number.isFinite(data.rtt) ? data.rtt : null;
   if (state?.page === "race") {
     if (remoteInput.steer || remoteInput.brake || remoteInput.boost)
       state.phoneRace = true;
-    if (data.pause && data.pause !== lastPause && !document.hidden)
+    if (!justConnected && data.pause && data.pause !== lastPause && !document.hidden)
       game.togglePause();
     if (!byId("disconnect").hidden) byId("disconnect").hidden = true;
   }
   lastPause = data.pause;
+  if (justConnected) telemetry();
 }
 
 // Telemetry is expendable. Never queue a second update behind a busy relay.
@@ -135,21 +138,55 @@ function closeLocalStream() {
   streamHealthy = true;
 }
 
+const isLoopback = (host) => ["127.0.0.1", "localhost", "[::1]"].includes(host);
+const localDesktop = isLoopback(location.hostname) || location.protocol === "file:";
+const privateHost = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[)/i;
+let network = "internet";
+const publicController = "https://raftaargame2304.vercel.app/phone.html";
+
+function phonePageForInternet() {
+  const hosted = location.protocol === "https:" && !localDesktop &&
+    location.hostname.includes(".") && !location.hostname.endsWith(".local") &&
+    !privateHost.test(location.hostname);
+  return hosted ? new URL("phone.html", location.href) : new URL(publicController);
+}
+async function desktopSession() {
+  try {
+    const response = await fetch("/session", { cache: "no-store" });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+function showLauncher(status, hint) {
+  const launcher = navigator.platform.startsWith("Win")
+    ? "double-click Start-Windows.cmd"
+    : navigator.platform.startsWith("Mac")
+      ? "double-click Start-Mac.command"
+      : "run python3 server.py --https";
+  status.textContent = "Start phone pairing";
+  hint.textContent =
+    "In the raftaar.game folder, " + launcher +
+    ". Open Connect phone in the new game window to scan your QR code.";
+}
+
 async function pairPhone() {
   const status = byId("status");
   const hint = byId("help");
   const qr = byId("qr");
+  const address = byId("controller-url");
   if (!status || !hint || !qr) return;
   if (joining || (localPair && streamHealthy) || hostPeer?.open) return;
-
-  if (location.protocol === "file:") {
-    status.textContent = "Keyboard ready";
-    hint.textContent =
-      "For the phone QR code + gyro/tilt controls, run python3 server.py (or py server.py on Windows) in the raftaar.game folder and open the https://127.0.0.1:... address it prints. You can start with the keyboard now.";
-    return;
+  const modes = byId("pair-modes");
+  if (modes) modes.hidden = true;
+  const buttons = modes ? modes.querySelectorAll("button") : [];
+  for (const button of buttons) {
+    button.setAttribute("aria-pressed", String(button.dataset.network === network));
+    button.disabled = true;
   }
-
   joining = true;
+  address.hidden = true;
+  hint.textContent = "";
   byId("retry").hidden = true;
   qr.hidden = true;
   status.textContent = "Preparing QR code…";
@@ -157,25 +194,26 @@ async function pairPhone() {
   let code = "";
 
   try {
-    const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(
-      location.hostname,
-    );
-    if (
-      isLoopback &&
-      (location.protocol === "http:" || location.protocol === "https:")
-    ) {
-      const res = await fetch("/session").catch(() => null);
-      if (res && res.ok) {
+    if (network === "local" && location.protocol === "file:") {
+      showLauncher(status, hint);
+      return;
+    }
+    if (network === "local") {
+      const session = await desktopSession();
+      if (session?.token && session.link && session.pin) {
         closeLocalStream();
-        localPair = await res.json();
-        code = localPair.pin;
-        link = localPair.link;
+        code = session.pin;
+        link = session.link;
+        if (isLoopback(new URL(link).hostname))
+          throw Error("Join Wi-Fi and restart the phone launcher.");
+        localPair = session;
         streamHealthy = true;
         eventStream = new EventSource(
           "/events?token=" + encodeURIComponent(localPair.token),
         );
         eventStream.onopen = () => {
           streamHealthy = true;
+          byId("retry").hidden = true;
         };
         eventStream.onmessage = (e) => {
           streamHealthy = true;
@@ -189,19 +227,23 @@ async function pairPhone() {
           status.textContent = "Reconnecting to your computer…";
           byId("retry").hidden = false;
         };
-      } else if (location.protocol === "http:") {
-        throw Error("Start the included server.py on your computer.");
+      } else {
+        showLauncher(status, hint);
+        return;
       }
     }
 
     if (!localPair) {
-      if (location.protocol !== "https:") {
-        throw Error("Use the included server or open the game over HTTPS.");
-      }
       const Peer = await loadPeer();
+      const session = isLoopback(location.hostname) ? await desktopSession() : null;
+      const peerOptions = session?.turn ? {
+        config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }, session.turn] },
+      } : {};
+      hostPeer?.destroy();
+      hostPeer = null;
       for (let i = 0; i < 5; i++) {
         code = String(1000 + Math.floor(Math.random() * 9000));
-        const peer = new Peer(prefix + code);
+        const peer = new Peer(prefix + code, peerOptions);
         try {
           await new Promise((resolve, reject) => {
             const timeout = setTimeout(
@@ -225,62 +267,82 @@ async function pairPhone() {
         }
       }
       if (!hostPeer) throw Error("Unable to reserve a code.");
-      hostPeer.on("connection", (c) => {
+      const activePeer = hostPeer;
+      activePeer.on("connection", (c) => {
         c.on("open", () => {
-          const previous = hostChannel;
+          if (hostPeer !== activePeer || hostChannel?.open) {
+            c.close();
+            return;
+          }
           hostChannel = c;
-          previous?.close();
         });
         c.on("data", (data) => {
           if (hostChannel === c) receive(data);
         });
-        c.on("close", () => {
+        const closed = () => {
           if (hostChannel === c) {
             hostChannel = null;
             disconnectPhone();
           }
-        });
+        };
+        c.on("close", closed);
+        c.on("error", closed);
       });
-      hostPeer.on("disconnected", () => {
-        if (hostPeer && !hostPeer.destroyed) hostPeer.reconnect();
+      activePeer.on("disconnected", () => {
+        if (hostPeer === activePeer && !activePeer.destroyed) activePeer.reconnect();
       });
-      hostPeer.on("error", () => {
-        byId("retry").hidden = false;
+      activePeer.on("error", () => {
+        if (hostPeer === activePeer) byId("retry").hidden = false;
       });
-      link = new URL("phone.html?pin=" + code, location.href).href;
+      const controllerURL = phonePageForInternet();
+      controllerURL.searchParams.set("pin", code);
+      controllerURL.searchParams.set("mode", "peer");
+      link = controllerURL.href;
     }
 
-    await QRCode.toCanvas(qr, link, { margin: 3, width: 256 });
-    qr.hidden = false;
-    hint.textContent = localPair
-      ? (location.protocol === "https:"
-          ? "Same Wi-Fi (HTTPS) · Scan for touch + tilt controls. Or open "
-          : "Same Wi-Fi · Scan for touch controls. Or open ") +
-        link.split("?")[0] +
-        " and enter the code."
-      : "Scan to pair, or open phone.html on this site and enter the code.";
+    const manual = new URL(link);
+    manual.searchParams.delete("pin");
+    address.href = manual.href;
+    address.textContent = manual.href;
+    address.hidden = false;
+    address.target = "_blank";
+    address.rel = "noopener";
+    const scanHint = localPair ? "Use the same Wi-Fi. " : "Mobile data or any Wi-Fi. ";
+    const tiltHint = manual.protocol === "https:"
+      ? " Tap Enable tilt on your phone."
+      : " Touch only. Use HTTPS for tilt.";
+    try {
+      await QRCode.toCanvas(qr, link, { margin: 4, scale: 8, errorCorrectionLevel: "Q" });
+      qr.hidden = false;
+      hint.textContent = scanHint + "Scan to connect, or enter the code at the link below." + tiltHint;
+    } catch {
+      hint.textContent = scanHint + "Open this address on your phone and enter the code." + tiltHint;
+    }
 
     const update = () => {
       if (localPair && !streamHealthy) {
         status.textContent = "Reconnecting to your computer…";
         return;
       }
-      status.textContent =
-        performance.now() - lastInput < 1250
-          ? "Phone connected"
-          : "Pairing code · " + code;
+      const label = phoneStatus().connected
+        ? "Phone connected"
+        : "Pairing code · " + code;
+      if (status.textContent !== label) status.textContent = label;
     };
     update();
     clearInterval(window.pairTimer);
-    window.pairTimer = setInterval(update, 500);
+    window.pairTimer = setInterval(update, 250);
     clearInterval(window.telemetryTimer);
     window.telemetryTimer = setInterval(telemetry, 200);
   } catch (e) {
     status.textContent = e.message;
-    hint.textContent = "You can still race with the keyboard.";
+    hint.textContent = network === "internet"
+      ? "Check your internet connection and try again."
+      : "Use Different networks if your phone is on mobile data.";
     byId("retry").hidden = false;
   } finally {
     joining = false;
+    for (const button of buttons) button.disabled = false;
   }
 }
 
@@ -294,8 +356,6 @@ function controller() {
   let localCode = null;
   let tilt = 0;
   let boost = false;
-  let zero = null;
-  let sample;
   let posting = false,
     queued = false;
   let pause = 0,
@@ -309,26 +369,37 @@ function controller() {
     send();
   };
   function display(data) {
-    const status = data.racing
-      ? data.speed + " km/h · " + data.nitro + "/5 boost"
-      : "Connected";
-    if (message.textContent !== status) message.textContent = status;
+    if (typeof data?.racing !== "boolean") {
+      message.hidden = false;
+      message.textContent = "Waiting for the game…";
+      byId("telemetry").hidden = true;
+      toggle.disabled = true;
+      return;
+    }
+    message.hidden = !!data.racing;
+    byId("telemetry").hidden = !data.racing;
+    if (data.racing) {
+      const charge = limitInput(data.nitro || 0, 0, 5);
+      byId("phone-speed").textContent = data.speed;
+      byId("phone-charge").textContent = charge + " / 5";
+      byId("phone-fill").style.transform = "scaleX(" + charge / 5 + ")";
+    } else if (message.textContent !== "Connected") {
+      message.textContent = "Connected";
+    }
     toggle.disabled = !data.racing;
     const label = data.paused ? "Resume" : "Pause";
     if (toggle.textContent !== label) toggle.textContent = label;
   }
-  let tiltListening = false;
-  let sensorTimeout = null;
-
   const isLanHost =
     /^(127\.0\.0\.1|localhost|::1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(
       location.hostname,
     ) || location.hostname.endsWith(".local");
-  const local =
-    location.protocol === "http:" ||
-    params.get("mode") === "local" ||
-    isLanHost;
+  const local = params.get("mode") !== "peer" &&
+    (location.protocol === "http:" || params.get("mode") === "local" || isLanHost);
   const prompt = (msg) => {
+    message.hidden = false;
+    byId("telemetry").hidden = true;
+    toggle.disabled = true;
     message.textContent = msg;
     form.hidden = false;
   };
@@ -341,6 +412,7 @@ function controller() {
     }
     clearTimeout(reconnect);
     clearTimeout(timeout);
+    release();
     pause = 0;
     message.textContent = "Connecting…";
     form.hidden = true;
@@ -362,11 +434,14 @@ function controller() {
         }
       }, 12000);
       attempt.on("open", () => {
+        if (peer !== attempt || channel?.open) return;
         const c = attempt.connect(prefix + code);
         channel = c;
         c.on("open", () => {
+          if (channel !== c) return;
           clearTimeout(timeout);
           message.textContent = "Connected";
+          send();
         });
         c.on("data", (data) => {
           if (channel !== c) return;
@@ -374,15 +449,22 @@ function controller() {
             rtt = Math.max(0, performance.now() - data.echo);
           display(data);
         });
-        c.on("close", () => {
+        const disconnected = () => {
           if (channel !== c) return;
+          channel = null;
+          clearTimeout(timeout);
           release();
           prompt("Disconnected. Reconnecting…");
           reconnect = setTimeout(connect, 1200);
-        });
+        };
+        c.on("close", disconnected);
+        c.on("error", disconnected);
       });
       attempt.on("error", () => {
-        if (peer === attempt) prompt("Check the pairing code and network.");
+        if (peer === attempt && !channel?.open) {
+          clearTimeout(timeout);
+          prompt("Check the pairing code and network.");
+        }
       });
     } catch (e) {
       prompt(e.message);
@@ -395,6 +477,7 @@ function controller() {
   };
 
   async function send(force = true) {
+    if (!channel?.open && !localCode) return;
     const right = keys.has("right");
     const left = keys.has("left");
     const data = {
@@ -417,7 +500,7 @@ function controller() {
     previous = key;
     sentAt = now;
     Object.assign(data, { sent: now, rtt, pause });
-    if (channel?.open) channel.send(data);
+    if (channel?.open && (!channel.bufferSize || force)) channel.send(data);
     if (!localCode) return;
     posting = true;
     const ctrl =
@@ -442,6 +525,9 @@ function controller() {
       }
     } catch {
       release();
+      message.hidden = false;
+      byId("telemetry").hidden = true;
+      toggle.disabled = true;
       message.textContent = "Reconnecting…";
     } finally {
       if (timer) clearTimeout(timer);
@@ -471,82 +557,155 @@ function controller() {
         };
   }
 
-  if (!window.isSecureContext) {
-    byId("tip").textContent =
-      "Use the touch buttons on Wi-Fi. Tilt requires the HTTPS version.";
-    byId("tilt").disabled = byId("center").disabled = true;
+  const tiltButton = byId("tilt");
+  const centerButton = byId("center");
+  const tip = byId("tip");
+  let listening = false;
+  let source = "";
+  let sample = null;
+  let zero = null;
+  let motionSign = 1;
+  let sensorTimeout;
+  let lastFilterTime = 0;
+  let pitch = 0;
+
+  function resetTilt(center = null) {
+    zero = center;
+    sample = center;
+    tilt = pitch = 0;
+    boost = false;
+    lastFilterTime = performance.now();
+    centerButton.disabled = !center;
+    tiltButton.style.setProperty("--steering", "50%");
   }
 
-  function orient(e) {
-    if (e.gamma == null || e.beta == null) return;
-    const angle =
-      ((screen.orientation?.angle || window.orientation || 0) * Math.PI) / 180;
-    const b = (e.beta * Math.PI) / 180;
-    const g = (e.gamma * Math.PI) / 180;
-    const x = -Math.cos(b) * Math.sin(g);
-    const y = Math.sin(b);
-    const z = Math.cos(b) * Math.cos(g);
+  function readGravity(x, y, z, sensor) {
+    if (document.hidden || !listening) return;
+    const degrees = screen.orientation?.angle ?? window.orientation ?? 0;
+    const angle = degrees * Math.PI / 180;
+    // Rotate gravity into the screen's axes before measuring the grip angle.
+    const horizontal = -x * Math.cos(angle) + y * Math.sin(angle);
+    const vertical = x * Math.sin(angle) + y * Math.cos(angle);
+    if (!sample || degrees !== sample.degrees || source !== sensor) {
+      resetTilt();
+      source = sensor;
+      // Motion sensors on some phones report gravity with reversed polarity.
+      motionSign = sensor === "motion" && (Math.abs(vertical) > Math.abs(z) ? vertical : z) < 0
+        ? -1 : 1;
+    }
     sample = {
-      roll:
-        (Math.asin(
-          limitInput(-x * Math.cos(angle) + y * Math.sin(angle), -1, 1),
-        ) *
-          180) /
-        Math.PI,
-      pitch:
-        (Math.atan2(x * Math.sin(angle) + y * Math.cos(angle), z) * 180) /
-        Math.PI,
+      degrees,
+      roll: Math.atan2(horizontal * motionSign, Math.hypot(vertical, z)) * 180 / Math.PI,
+      pitch: Math.atan2(vertical * motionSign, z * motionSign) * 180 / Math.PI,
     };
     if (!zero) {
-      zero = sample;
       clearTimeout(sensorTimeout);
-      byId("tip").textContent =
-        "Tilt active. Tip forward to boost. Tap Recenter after changing grip.";
+      resetTilt(sample);
+      tip.textContent = "Tilt to steer. Tip forward to boost. Recenter after changing grip.";
     }
-    const delta = angleDelta(sample.roll, zero.roll);
-    tilt = Math.sign(delta) * limitInput((Math.abs(delta) - 2) / 23, 0, 1);
-    boost = angleDelta(sample.pitch, zero.pitch) < -17;
   }
 
-  byId("center").onclick = () => {
-    zero = null;
-    tilt = 0;
-    boost = false;
+  function orient(event) {
+    if (!Number.isFinite(event.beta) || !Number.isFinite(event.gamma)) return;
+    const beta = event.beta * Math.PI / 180;
+    const gamma = event.gamma * Math.PI / 180;
+    readGravity(-Math.cos(beta) * Math.sin(gamma), Math.sin(beta),
+      Math.cos(beta) * Math.cos(gamma), "orientation");
+  }
+
+  function motion(event) {
+    if (source === "orientation") return;
+    const gravity = event.accelerationIncludingGravity;
+    if (!gravity) return;
+    const { x, y, z } = gravity;
+    if (![x, y, z].every(Number.isFinite) || Math.hypot(x, y, z) < 1) return;
+    readGravity(x, y, z, "motion");
+  }
+
+  // Filter at the input packet cadence, independent of the phone's sensor rate.
+  function smoothTilt(now) {
+    if (!zero || !sample) return;
+    const dt = limitInput(now - lastFilterTime, 0, 75);
+    lastFilterTime = now;
+    const roll = angleDelta(sample.roll, zero.roll);
+    const amount = limitInput((Math.abs(roll) - 2.4) / 22, 0, 1);
+    const target = Math.sign(roll) * amount * (0.65 + 0.35 * amount);
+    const timeConstant = target === 0 ? 36 : 55;
+    tilt += (target - tilt) * (1 - Math.exp(-dt / timeConstant));
+    if (Math.abs(tilt) < 0.005) tilt = 0;
+    pitch += (angleDelta(sample.pitch, zero.pitch) - pitch) * (1 - Math.exp(-dt / 75));
+    boost = pitch < (boost ? -11 : -18);
+    tiltButton.style.setProperty("--steering", Math.round(50 + 42 * tilt) + "%");
+  }
+
+  function stopTilt(reason) {
+    clearTimeout(sensorTimeout);
+    removeEventListener("deviceorientation", orient);
+    removeEventListener("devicemotion", motion);
+    listening = false;
+    source = "";
+    resetTilt();
+    tiltButton.setAttribute("aria-pressed", "false");
+    tiltButton.textContent = "Enable tilt";
+    tip.textContent = reason;
+    send();
+  }
+
+  centerButton.onclick = () => {
+    resetTilt(sample);
+    send();
   };
 
-  byId("tilt").onclick = async () => {
+  if (!window.isSecureContext) {
+    tip.textContent = "For tilt, open the HTTPS QR code. Touch controls are available here.";
+    tiltButton.disabled = true;
+  }
+  tiltButton.onclick = async () => {
+    if (listening) {
+      stopTilt("Tilt off. Use the steering buttons or enable tilt again.");
+      return;
+    }
+    tiltButton.disabled = true;
     try {
-      if (!window.DeviceOrientationEvent) throw Error();
-      if (
-        DeviceOrientationEvent.requestPermission &&
-        (await DeviceOrientationEvent.requestPermission()) !== "granted"
-      ) {
-        throw Error();
+      const orientation = window.DeviceOrientationEvent;
+      const motionEvents = window.DeviceMotionEvent;
+      if (!orientation && !motionEvents) {
+        tip.textContent = "Motion sensors unavailable. Use the steering buttons.";
+        return;
       }
-      if (!tiltListening) {
-        tiltListening = true;
-        addEventListener("deviceorientation", orient);
+      const permission = orientation?.requestPermission ? orientation : motionEvents;
+      if (permission?.requestPermission && await permission.requestPermission() !== "granted") {
+        tip.textContent = "Allow motion access in your browser, then tap Enable tilt.";
+        return;
       }
-      byId("tip").textContent = "Waiting for motion data…";
-      clearTimeout(sensorTimeout);
+      listening = true;
+      tiltButton.setAttribute("aria-pressed", "true");
+      tiltButton.textContent = "Tilt on";
+      tip.textContent = "Hold the phone steady to center steering…";
+      addEventListener("deviceorientation", orient);
+      addEventListener("devicemotion", motion);
       sensorTimeout = setTimeout(() => {
-        if (!sample) {
-          byId("tip").textContent = "No sensor data. Use the touch buttons.";
-        }
-      }, 2500);
+        if (!sample) stopTilt("No sensor data. Check motion access and retry.");
+      }, 3000);
     } catch {
-      byId("tip").textContent = "Tilt unavailable. Use the touch buttons.";
+      stopTilt("Motion access failed. Open in your phone browser and allow motion.");
+    } finally {
+      tiltButton.disabled = false;
     }
   };
+
+  screen.orientation?.addEventListener?.("change", () => {
+    if (!listening) return;
+    resetTilt();
+    send();
+  });
 
   function release() {
     document
       .querySelectorAll(".held")
       .forEach((b) => b.classList.remove("held"));
     keys.clear();
-    tilt = 0;
-    boost = false;
-    zero = null;
+    resetTilt();
     pause = 0;
   }
   document.onvisibilitychange = () => {
@@ -559,59 +718,66 @@ function controller() {
   });
 
   setInterval(() => {
-    if (!document.hidden) send(false);
+    if (document.hidden) return;
+    smoothTilt(performance.now());
+    send(false);
   }, 25);
 
   pin.value = params.get("pin") || "";
   if (pin.value) connect();
 
   const fsBtn = byId("fs-btn");
-  if (fsBtn) {
-    const getFs = () =>
-      document.fullscreenElement || document.webkitFullscreenElement || null;
-    const syncFs = () => {
-      const active = Boolean(getFs());
-      fsBtn.textContent = active ? "✕ Exit" : "⛶ Fullscreen";
-      fsBtn.setAttribute("aria-pressed", String(active));
-    };
-    const root = document.documentElement;
-    if (!root.requestFullscreen && !root.webkitRequestFullscreen) {
-      fsBtn.onclick = () => {
-        byId("tip").textContent =
-          "Fullscreen is restricted by this mobile browser. Add this page to your Home Screen for fullscreen.";
-      };
-    } else {
-      fsBtn.onclick = () => {
-        try {
-          if (getFs()) {
-            const exit =
-              document.exitFullscreen || document.webkitExitFullscreen;
-            const res = exit?.call(document);
-            if (res?.catch) res.catch(() => {});
-          } else {
-            const req = root.requestFullscreen || root.webkitRequestFullscreen;
-            const res = req?.call(root);
-            if (res?.catch) res.catch(() => {});
-          }
-        } catch {}
-      };
-      document.addEventListener("fullscreenchange", syncFs);
-      document.addEventListener("webkitfullscreenchange", syncFs);
-      syncFs();
-    }
+  const root = document.documentElement;
+  const fullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;
+  function syncFullscreen() {
+    const active = Boolean(fullscreen());
+    fsBtn.setAttribute("aria-pressed", String(active));
+    byId("fs-label").textContent = active ? "Exit" : "Fullscreen";
+    if (active) byId("fs-help").hidden = true;
   }
+  fsBtn.onclick = async () => {
+    const request = root.requestFullscreen || root.webkitRequestFullscreen;
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    const help = byId("fs-help");
+    try {
+      if (fullscreen()) await exit.call(document);
+      else if (request) await request.call(root);
+      else {
+        help.hidden = !help.hidden;
+        help.textContent = "For fullscreen, add this page to your Home Screen and open it there.";
+      }
+    } catch {
+      help.hidden = false;
+      help.textContent = "Fullscreen blocked. Open the controller directly in your browser.";
+    }
+    syncFullscreen();
+  };
+  document.addEventListener("fullscreenchange", syncFullscreen);
+  document.addEventListener("webkitfullscreenchange", syncFullscreen);
+  syncFullscreen();
 }
 
 if (byId("join")) {
   controller();
 } else if (byId("retry")) {
-  byId("retry").onclick = () => {
+  function restartPairing() {
+    if (joining) return;
     clearInterval(window.pairTimer);
     clearInterval(window.telemetryTimer);
     disconnectPhone();
-    hostPeer?.destroy();
+    const previous = hostPeer;
     hostPeer = null;
+    hostChannel = null;
+    previous?.destroy();
     closeLocalStream();
     pairPhone();
-  };
+  }
+  byId("retry").onclick = restartPairing;
+  for (const button of byId("pair-modes").querySelectorAll("button")) {
+    button.onclick = () => {
+      if (joining || network === button.dataset.network) return;
+      network = button.dataset.network;
+      restartPairing();
+    };
+  }
 }

@@ -7,11 +7,16 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <title>Raftaar — The Racing Game</title>
-    <link rel="stylesheet" href="css/style.css" />
+    <link rel="stylesheet" href="css/style.css?v=2" />
   </head>
   <body class="home">
     <div id="shade"></div>
     <div id="notice" role="alert" hidden></div>
+    <audio id="bgm" preload="auto" playsinline></audio>
+    <div id="music-controls" hidden>
+      <button id="music-toggle" type="button">▶ Play phonk</button>
+      <input id="music-volume" type="range" aria-label="Phonk volume" min="0" max="100" value="75" />
+    </div>
     <aside id="perf" aria-live="off" hidden>
       <div><span>FPS</span><strong id="perf-fps">--</strong></div>
       <div><span>AVG</span><strong id="perf-avg">--</strong></div>
@@ -69,8 +74,10 @@
         <button class="back" data-page="climate">‹ &nbsp; Back</button>
         <h2>Connect phone</h2>
         <div class="panel">
-          <canvas id="qr" hidden></canvas><b id="status" role="status"></b>
+          <canvas id="qr" aria-label="Scan to pair your phone" hidden></canvas>
+          <b id="status" role="status"></b>
           <p id="help"></p>
+          <a id="controller-url" hidden></a>
           <button id="retry" hidden>Try again</button>
         </div>
         <p>Keyboard · ← → steer &nbsp; ↓ brake &nbsp; Space boost</p>
@@ -100,8 +107,15 @@
       <canvas width="210" height="210" id="map"></canvas>
       <div id="speedbox">
         <strong id="speed"></strong> KM/H
-        <div id="bar"><div id="fill"></div></div>
-        <span id="nitro">BOOST</span>
+        <div id="nitro-panel">
+          <div id="bar" role="meter" aria-label="Nitro" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0">
+            <div id="fill"></div>
+          </div>
+          <div class="nitro-label">
+            <span id="nitro">Nitro</span>
+            <span id="nitro-count">0 / 5</span>
+          </div>
+        </div>
       </div>
       <div class="touch">
         <button data-key="ArrowLeft">←</button
@@ -156,15 +170,17 @@
     <script src="assets/trees.js"></script>
     <script src="assets/previews/trees.js"></script>
     <script src="vendor/engine.js"></script>
-    <script src="js/pair.js"></script>
+    <script src="js/pair.js?v=3"></script>
     <script src="js/game/config.js"></script>
     <script src="js/game/graphics.js"></script>
     <script src="js/game/performance.js"></script>
     <script src="js/game/circuit.js"></script>
+    <script src="js/game/models.js"></script>
     <script src="js/game/world.js"></script>
     <script src="js/game/car-detail.js"></script>
     <script src="js/game/assets.js"></script>
     <script src="js/game/effects.js"></script>
+    <script src="js/game/music.js?v=2"></script>
     <script src="js/game/hud.js"></script>
     <script src="js/game/main.js"></script>
   </body>

@@ -55,3 +55,50 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+
+3D models
+The bundled game versions use simplified meshes and resized textures. Cars have
+wheel pivots and detail levels. Nine species were extracted from the animal pack.
+
+Ford Mustang GT3
+VTX (https://sketchfab.com/VTX_car)
+https://sketchfab.com/3d-models/ford-mustang-gt3-78c40bf430c94e588136b1412247bcbb
+CC-BY-NC-SA-4.0 (http://creativecommons.org/licenses/by-nc-sa/4.0/)
+
+BMW M4 GT3 EVO
+VTX (https://sketchfab.com/VTX_car)
+https://sketchfab.com/3d-models/bmw-m4-gt3-evo-7ac974f8fb804547b15e437dcfbf5a21
+CC-BY-NC-SA-4.0 (http://creativecommons.org/licenses/by-nc-sa/4.0/)
+
+Porsche Mission S GT3
+toddeppe (https://sketchfab.com/toddeppe)
+https://sketchfab.com/3d-models/porsche-mission-s-gt3-b11abb0d492f4e1597398e8cbe6ea85c
+CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+BMW M4 Widebody Modified
+VTDAT23 (https://sketchfab.com/VTDAT23)
+https://sketchfab.com/3d-models/bmw-m4-widebody-modified-4738e45152e144abac79da2a2b9a4c49
+CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+2023 Porsche Mission X Concept
+Ddiaz Design (https://sketchfab.com/ddiaz-design)
+https://sketchfab.com/3d-models/2023-porsche-mission-x-concept-cbd902adcef444a7b0584b21a69427a6
+CC-BY-NC-SA-4.0 (http://creativecommons.org/licenses/by-nc-sa/4.0/)
+
+ULTIMATE ANIMAL PACK |100 ANIMALS | 50% OFF
+WildMesh 3D (https://sketchfab.com/WildMesh_3D)
+https://sketchfab.com/3d-models/ultimate-animal-pack-100-animals-50-off-c7be3f41fb3a4ed6be31d0bcd86a4684
+CC-BY-NC-4.0 (http://creativecommons.org/licenses/by-nc/4.0/)
+
+Car Nitro Bottle
+ion.fbx (https://sketchfab.com/ionfbx)
+https://sketchfab.com/3d-models/car-nitro-bottle-653db48eeaf543f3abec580e5f59fdbc
+CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+New York Buildings
+sumitmangela (https://sketchfab.com/sumitmangela)
+https://sketchfab.com/3d-models/new-york-buildings-e7922fe0f7b14ed786f84529f9217dac
+CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+Buildings were separated, scaled and placed along the circuit. Textures were
+sharpened and compressed for the browser.

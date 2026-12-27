@@ -308,6 +308,7 @@
     const page = state.page;
     button.disabled = true;
     try {
+      await R.loadTrackModels?.();
       await R.loadGrid(
         (n, total) =>
           (button.textContent = "Loading cars · " + n + " / " + total),
@@ -319,7 +320,7 @@
       }
       showNotice("");
     } catch {
-      showNotice("A car failed to load. Check the game files and try again.");
+      showNotice("A race model failed to load. Check the game files and try again.");
       return;
     } finally {
       button.innerHTML = original;
@@ -495,7 +496,6 @@
         Math.abs(me.x - c.x) < 2.2
       ) {
         c.lap = curLap;
-        beep(1300);
         me.nitro = Math.min(NITRO_MAX, me.nitro + 1);
       }
     }
@@ -613,6 +613,7 @@
       );
       let simulated = 0;
       while (accumulator + 1e-10 >= step && state.page === "race") {
+        state.me.previousX = state.me.x;
         update(step, phone);
         accumulator -= step;
         simulated += step;
@@ -698,8 +699,14 @@
     const tuning = R.getActiveTuning();
     const s = tuning.settings;
     const racing = preview || state.page === "race";
-    const d = racing ? state.me.d : 33;
-    const x = racing ? state.me.x : 0;
+    // Project the fractional physics step for display only. The camera and
+    // cars advance together on screens whose refresh rate differs from 90 Hz.
+    const remainder = racing && !preview && !state.paused && state.elapsed > 0
+      ? accumulator : 0;
+    const d = racing ? state.me.d + state.me.s * remainder : 33;
+    const x = racing
+      ? state.me.x + (state.me.x - (state.me.previousX ?? state.me.x)) * remainder / step
+      : 0;
     const body = state.body;
     if (!body) return;
     R.performance.begin();
@@ -763,19 +770,20 @@
       for (const o of state.opponents) {
         o.m.visible = racing && o.finish === Infinity;
         if (!o.m.visible) continue;
-        const distance = Math.abs(wrappedDiff(o.d, d));
+        const opponentD = o.d + (o.s || 0) * remainder;
+        const distance = Math.abs(wrappedDiff(opponentD, d));
         const lod = R.detailLevel(
           distance * distance,
           o.m.level,
-          tuning.profile.near,
-          tuning.profile.mid,
+          tuning.profile.near * 0.55 * tuning.detail,
+          tuning.profile.mid * 0.8 * tuning.detail,
         );
         R.setCarLOD(o.m, lod);
         const turn =
           tuning.realistic && !lod
             ? clamp(-Math.sin(R.heading(o.d + 4) - R.heading(o.d)) * 2, 1)
             : 0;
-        R.poseCar(o.m, tuning.realistic, o.d, turn, false, 0);
+        R.poseCar(o.m, tuning.realistic, opponentD, turn, false, 0);
         o.m.userData.lights.visible = head.visible && lod < 2;
         if (o.m.userData.tails)
           o.m.userData.tails.visible = lowLight && lod < 2;
@@ -785,7 +793,7 @@
           o.m.position.set(q.p.x, q.p.y + o.crashY, q.p.z);
           o.m.rotation.set(o.crashRotX, q.h + o.crashRotY, o.crashRotZ);
         } else {
-          place(o.m, o.d, o.x, -o.wobble);
+          place(o.m, opponentD, o.x, -o.wobble);
           o.m.rotation.x = 0;
           o.m.rotation.z = 0;
           if (o.immuneTimer > 0) {
@@ -810,7 +818,8 @@
           modDVis > LEN * 0.55 &&
           ahead > 0 &&
           ahead < 460;
-        c.m.visible = thisLapReady || nextLapIncoming;
+        c.m.visible = (thisLapReady || nextLapIncoming) &&
+          c.m.position.distanceToSquared(body.position) < scene.fog.far ** 2;
         c.m.rotation.y = now / 400;
       }
 
@@ -821,23 +830,6 @@
         a.visible =
           !(tuning.realistic && R.inPaddock(a.position)) &&
           a.position.distanceToSquared(pos) < animalDistSq;
-        if (a.visible) {
-          const level = R.detailLevel(
-            a.position.distanceToSquared(pos),
-            a.level,
-            tuning.env.animalDist * 0.4,
-            tuning.env.animalDist * 0.7,
-          );
-          if (a.level !== level) {
-            a.level = level;
-            a.children.forEach(
-              (part, i) =>
-                (part.visible =
-                  i === 0 || level === 0 || (level === 1 && i === 5)),
-            );
-          }
-          a.head.position.y = 1.9 + Math.sin(now / 500 + a.position.x) * 0.15;
-        }
       }
 
       if (head.visible) {
@@ -967,6 +959,7 @@
     let complete = false;
     const nextFrame = () => new Promise(requestAnimationFrame);
     try {
+      await R.loadTrackModels();
       await R.loadGrid((i, n) => progress("Loading cars · " + i + " / " + n));
       saved.opponents.forEach((o) => (o.m.visible = false));
       for (let id = 0; id < R.CARS.length; id++) {
@@ -996,7 +989,9 @@
           frames = 0;
         for (;;) {
           const now = await nextFrame();
-          if (state.contextLost || document.hidden || now - prev > 2500)
+          // A cold GPU may spend several seconds compiling the first frame
+          // after the shadow or reflection preset changes.
+          if (state.contextLost || document.hidden || (start && now - prev > 2500))
             throw Error("Interrupted");
           const dt = now - prev;
           prev = now;

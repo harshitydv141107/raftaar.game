@@ -6,229 +6,88 @@
 
   const { scene, texture, radialGlowTexture, add, CARS, showNotice } = R;
   const cache = [];
-  const paintMaterials = new Set();
-  const surfaceMaps = new WeakMap();
+  const surfaces = new Map();
 
   function setCarQuality(tuning) {
-    const refl = tuning.reflection;
-    const isSimplified = refl.mode === "none";
-    for (const m of paintMaterials) {
-      if (!surfaceMaps.has(m))
-        surfaceMaps.set(m, {
-          onBeforeCompile: m.onBeforeCompile,
-          clearcoatRoughness: m.clearcoatRoughness,
-          reflectivity: m.reflectivity,
-          normalMap: m.normalMap,
-          roughnessMap: m.roughnessMap,
-        });
-      Object.assign(m, surfaceMaps.get(m));
-      if (isSimplified) {
-        m.normalMap = m.roughnessMap = null;
-        m.clearcoat = 0.0;
-        m.metalness = 0.2;
-        m.roughness = 0.45;
-        m.envMapIntensity = 0.18;
-      } else {
-        m.clearcoat = tuning.settings.reflectionQuality === "Low" ? 0.55 : 1.0;
-        m.metalness = m.userData.baseMetal ?? 0.45;
-        m.roughness = m.userData.baseRough ?? 0.22;
-        m.envMapIntensity = (m.userData.baseEnv || 2.1) * refl.envScale;
-      }
-      R.setFinish(m, tuning, surfaceMaps.get(m));
-      m.needsUpdate = true;
+    const simplified = tuning.reflection.mode === "none";
+    for (const [material, source] of surfaces) {
+      if (source.quality === tuning.settings.reflectionQuality) continue;
+      source.quality = tuning.settings.reflectionQuality;
+      material.normalMap = simplified ? null : source.normalMap;
+      if (material.isMeshPhysicalMaterial)
+        material.clearcoat = simplified ? 0 : source.clearcoat;
+      material.envMapIntensity = source.envMapIntensity * tuning.reflection.envScale;
+      material.needsUpdate = true;
     }
   }
 
-  function fit(o, i) {
-    o.updateMatrixWorld(true);
-    const shared = new Map();
-    let front;
-    let rear;
-    o.traverse((n) => {
-      if (/Front/i.test(n.name)) front = n;
-      if (/Rear/i.test(n.name)) rear = n;
-      if (!n.isMesh) return;
-      n.castShadow = true;
-      n.receiveShadow = true;
-      const old = n.material;
-      const section = (n.name + " " + (old?.name || "")).match(
-        /tire|wheel|rubber|black|exhaust|grille|glass|window|windshield/i,
-      );
-      const key = (old?.uuid || "") + (section?.[0] || "");
-      if (i === 4) n.geometry.computeVertexNormals();
-      if (shared.has(key)) {
-        n.material = shared.get(key);
-        return;
-      }
-      if (i < 3 && old) {
-        const isDarkTrim = /tire|wheel|rubber|black|exhaust|grille/i.test(
-          n.name + " " + (old.name || ""),
-        );
-        const isGlass = /glass|window|windshield/i.test(
-          n.name + " " + (old.name || ""),
-        );
-        if (isGlass) {
-          n.material = new T.MeshPhysicalMaterial({
-            color: old.color ? old.color.clone() : 0x102030,
-            map: old.map || null,
-            metalness: 0.85,
-            roughness: 0.05,
-            clearcoat: 1.0,
-            clearcoatRoughness: 0.03,
-            envMapIntensity: 2.6,
-          });
-          n.material.userData.baseEnv = 2.6;
-          n.material.userData.baseMetal = 0.85;
-          n.material.userData.baseRough = 0.05;
-          paintMaterials.add(n.material);
-        } else if (!isDarkTrim) {
-          n.material = new T.MeshPhysicalMaterial({
-            color: old.color ? old.color.clone() : 0xffffff,
-            map: old.map || null,
-            normalMap: old.normalMap || null,
-            roughnessMap: old.roughnessMap || null,
-            metalness: 0.45,
-            roughness: 0.22,
-            clearcoat: 1.0,
-            clearcoatRoughness: 0.04,
-            reflectivity: 1.0,
-            envMapIntensity: 2.2,
-          });
-          n.material.userData.baseEnv = 2.2;
-          n.material.userData.baseMetal = 0.45;
-          n.material.userData.baseRough = 0.22;
-          paintMaterials.add(n.material);
-        } else {
-          old.roughness = 0.55;
-          old.metalness = 0.25;
-        }
-      } else if (i === 3 && old) {
-        const bMetal = Math.max(old.metalness ?? 0.3, 0.42);
-        n.material = new T.MeshPhysicalMaterial({
-          color: old.color ? old.color.clone() : 0xffffff,
-          map: old.map || null,
-          normalMap: old.normalMap || null,
-          roughnessMap: old.roughnessMap || null,
-          metalness: bMetal,
-          roughness: 0.24,
-          clearcoat: 1.0,
-          clearcoatRoughness: 0.05,
-          envMapIntensity: 2.1,
-        });
-        n.material.userData.baseEnv = 2.1;
-        n.material.userData.baseMetal = bMetal;
-        n.material.userData.baseRough = 0.24;
-        paintMaterials.add(n.material);
-      } else if (i === 4) {
-        n.material = new T.MeshPhysicalMaterial({
-          color: 0xc0121e,
-          metalness: 0.84,
-          roughness: 0.16,
-          clearcoat: 1.0,
-          clearcoatRoughness: 0.03,
-          reflectivity: 1.0,
-          envMapIntensity: 2.4,
-          side: T.DoubleSide,
-        });
-        n.material.userData.baseEnv = 2.4;
-        n.material.userData.baseMetal = 0.84;
-        n.material.userData.baseRough = 0.16;
-        paintMaterials.add(n.material);
-      }
-      n.material.userData.carId = i;
-      n.material.userData.sourceName = old.name;
-      shared.set(key, n.material);
-    });
-
-    const box = new T.Box3().setFromObject(o);
-    const s = box.getSize(new T.Vector3());
-    let turn = s.x > s.z ? Math.PI / 2 : Math.PI;
-    if (front && rear) {
-      const v = front
-        .getWorldPosition(new T.Vector3())
-        .sub(rear.getWorldPosition(new T.Vector3()));
-      turn = Math.atan2(v.x, v.z) * -1 + Math.PI;
-    }
-    const c = box.getCenter(new T.Vector3());
-    const k = 5 / Math.max(s.x, s.z);
-    const a = new T.Group();
-    const b = new T.Group();
-    o.position.sub(new T.Vector3(c.x, box.min.y, c.z));
-    a.add(o);
-    b.add(a);
-    a.scale.setScalar(k);
-    b.rotation.y = i === 4 ? turn + Math.PI : turn;
-    b.updateMatrixWorld(true);
-    return buildLevels(b);
-  }
-
-  // The supplied cars are static. Bake node transforms once and combine parts
-  // by material, retaining the original vertices, normals, UVs and paint.
-  function buildLevels(root) {
-    const parts = new Map();
-    root.traverse((node) => {
+  // The imported meshes are already fitted and grouped around the four wheel hubs.
+  // Share all vertex streams and textures between detail levels.
+  function buildLevels(model) {
+    model.traverse((node) => {
       if (!node.isMesh) return;
-      const geo = node.geometry.clone().applyMatrix4(node.matrixWorld);
-      if (!geo.attributes.normal) geo.computeVertexNormals();
-      if (!parts.has(node.material)) parts.set(node.material, []);
-      parts.get(node.material).push(geo);
+      const material = node.material;
+      const interior = /^(INT_|Interior)|2021Interior/i.test(material.name);
+      node.castShadow = !material.transparent && !interior && node.geometry.index.count > 450;
+      node.receiveShadow = !material.transparent;
+      if (surfaces.has(material)) return;
+      // Tinted, reflective glass avoids rendering the full track a second time
+      // for refraction through tiny headlamp lenses and windows.
+      if (material.transmission > 0) {
+        material.transmission = 0;
+        material.transparent = true;
+        material.depthWrite = false;
+        material.opacity = Math.max(material.opacity, 0.26);
+        material.roughness = 0.14;
+      }
+      if (material.transparent) material.forceSinglePass = true;
+      if (material.isMeshPhysicalMaterial && material.clearcoat > 0)
+        material.clearcoatRoughness = Math.max(0.095, material.clearcoatRoughness);
+      if (material.map) R.registerTexture(material.map);
+      surfaces.set(material, {
+        normalMap: material.normalMap,
+        clearcoat: material.clearcoat,
+        envMapIntensity: material.envMapIntensity,
+      });
     });
-    const levels = [new T.Group(), new T.Group(), new T.Group()];
-    for (const [material, geos] of parts) {
-      const positions = [],
-        normals = [],
-        uvs = [],
-        indices = [];
-      for (const geo of geos) {
-        const { position, normal, uv } = geo.attributes;
-        const start = positions.length / 3;
-        for (let i = 0; i < position.count; i++) {
-          positions.push(position.getX(i), position.getY(i), position.getZ(i));
-          normals.push(normal.getX(i), normal.getY(i), normal.getZ(i));
-          uvs.push(uv?.getX(i) ?? 0, uv?.getY(i) ?? 0);
+    return [model, ...[0.055, 0.155].map((cell) => {
+      const level = model.clone();
+      level.traverse((node) => {
+        if (!node.isMesh) return;
+        const source = node.geometry;
+        if (cell > 0.1 && /^(INT_|Interior)|2021Interior/i.test(node.material.name)) {
+          node.visible = false;
+          return;
         }
-        const count = geo.index?.count ?? position.count;
-        for (let i = 0; i < count; i++)
-          indices.push(start + (geo.index?.getX(i) ?? i));
-      }
-      const attributes = {
-        axleId: R.labelWheels(
-          material.userData.carId,
-          levels[0].children.length,
-          positions,
-          indices,
-        ),
-        position: new T.Float32BufferAttribute(positions, 3),
-        normal: new T.Float32BufferAttribute(normals, 3),
-        uv: new T.Float32BufferAttribute(uvs, 2),
-      };
-      for (const [level, cell] of [0, 0.055, 0.155].entries()) {
-        const triangles = cell ? clustered(positions, indices, cell) : indices;
-        if (!triangles.length) continue;
+        const indices = clustered(source.attributes.position, source.index.array, cell);
+        if (!indices.length) {
+          node.visible = false;
+          return;
+        }
         const geometry = new T.BufferGeometry();
-        for (const [name, attr] of Object.entries(attributes))
-          geometry.setAttribute(name, attr);
-        geometry.setIndex(triangles);
-        const mesh = new T.Mesh(geometry, material);
-        mesh.castShadow = mesh.receiveShadow = level !== 2;
-        levels[level].add(mesh);
-      }
-    }
-    return levels;
+        for (const [name, attribute] of Object.entries(source.attributes))
+          geometry.setAttribute(name, attribute);
+        geometry.setIndex(indices);
+        node.geometry = geometry;
+        node.castShadow = node.castShadow && cell < 0.1 && indices.length > 600;
+        node.receiveShadow = cell < 0.1;
+      });
+      return level;
+    })];
   }
 
   // Vertex clustering changes only the index buffer for distant opponents.
-  function clustered(p, indices, cell) {
+  function clustered(position, indices, cell) {
     const cells = new Map(),
-      remap = [],
+      remap = new Uint32Array(position.count),
       out = [];
-    for (let i = 0; i < p.length; i += 3) {
+    for (let i = 0; i < position.count; i++) {
       const key =
-        Math.round(p[i] / cell) * 1048576 +
-        Math.round(p[i + 1] / cell) * 1024 +
-        Math.round(p[i + 2] / cell);
-      if (!cells.has(key)) cells.set(key, i / 3);
-      remap.push(cells.get(key));
+        Math.round(position.getX(i) / cell) * 1048576 +
+        Math.round(position.getY(i) / cell) * 1024 +
+        Math.round(position.getZ(i) / cell);
+      if (!cells.has(key)) cells.set(key, i);
+      remap[i] = cells.get(key);
     }
     for (let i = 0; i < indices.length; i += 3) {
       const a = remap[indices[i]],
@@ -241,49 +100,11 @@
 
   function loadCar(i) {
     if (cache[i]) return cache[i];
-    cache[i] = new Promise((ok, no) => {
-      const parseLoaded = () => {
-        if (!window.GLB || !window.GLB[i]) {
-          no(new Error("Missing car model data for " + CARS[i]));
-          return;
-        }
-        try {
-          const u = R.decodeB64Bytes(window.GLB[i]);
-          delete window.GLB[i];
-          new T.GLTFLoader().parse(
-            u.buffer,
-            "",
-            (g) => {
-              try {
-                const model = fit(g.scene, i);
-                setCarQuality(R.getActiveTuning());
-                fleet[i] = model;
-                ok(model);
-              } catch (error) {
-                no(error);
-              }
-            },
-            no,
-          );
-        } catch (error) {
-          no(error);
-        }
-      };
-      if (window.GLB && window.GLB[i]) {
-        parseLoaded();
-        return;
-      }
-      const s = document.createElement("script");
-      s.src = "assets/cars/c" + i + ".js";
-      s.onerror = () => {
-        s.remove();
-        no(new Error("Failed to load " + CARS[i]));
-      };
-      s.onload = () => {
-        s.remove();
-        parseLoaded();
-      };
-      document.head.append(s);
+    cache[i] = R.loadModel("cars/c" + i).then((scene) => {
+      const levels = buildLevels(scene);
+      fleet[i] = levels;
+      setCarQuality(R.getActiveTuning());
+      return levels;
     }).catch((e) => {
       cache[i] = null;
       throw e;
@@ -404,6 +225,9 @@
       .then((model) => {
         if (!g.parent) return;
         g.levels = model.map((level) => level.clone());
+        g.wheels = g.levels.map((root) =>
+          root.children.filter((node) => node.userData.wheelRadius),
+        );
         g.add(...g.levels);
         R.setCarLOD(g, 0);
         R.markEnvDirty();
@@ -423,11 +247,13 @@
     for (let i = 0; i < 3; i++) g.levels[i].visible = i === level;
   };
 
-  R.loadGrid = async (progress) => {
+  R.loadGrid = async (progress, prepare = false) => {
     let loaded = 0;
     await Promise.all(
       CARS.map(async (_, i) => {
         fleet[i] = await loadCar(i);
+        if (prepare && R.state.page === "connect" && i !== R.state.selectedCar)
+          R.prepareCar(fleet[i][0]);
         progress?.(++loaded, CARS.length);
       }),
     );

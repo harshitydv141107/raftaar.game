@@ -7,41 +7,51 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <title>Raftaar Controller</title>
-    <link rel="stylesheet" href="css/style.css" />
-    <link rel="stylesheet" href="css/phone.css" />
+    <meta name="theme-color" content="#080c18" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="stylesheet" href="css/phone.css?v=2" />
   </head>
   <body>
-    <div class="controller-head">
-      <h2>Raftaar</h2>
-      <button id="fs-btn" type="button" aria-label="Toggle fullscreen">⛶ Fullscreen</button>
+    <header class="controller-head">
+      <h1>Raftaar</h1>
+      <button id="fs-btn" type="button" aria-label="Toggle fullscreen">
+        <span class="expand" aria-hidden="true"></span><span id="fs-label">Fullscreen</span>
+      </button>
+    </header>
+    <div id="state" role="status">Ready to pair</div>
+    <div id="telemetry" hidden>
+      <div><strong id="phone-speed">0</strong> km/h</div>
+      <div class="charge">Nitro <span id="phone-charge">0 / 5</span>
+        <div class="gauge"><div id="phone-fill"></div></div>
+      </div>
     </div>
-    <b id="state">Ready to pair</b>
     <form id="join">
       <input
         id="pin"
         inputmode="numeric"
         aria-label="Pairing code"
         required
-        placeholder="Code"
+        placeholder="Pairing code"
         maxlength="4"
         pattern="[0-9]{4}"
       />
       <button type="submit">Connect</button>
     </form>
     <div id="buttons">
-      <button data-key="left">←</button><button data-key="right">→</button
-      ><button data-key="brake">Brake</button
-      ><button class="primary" data-key="boost">Boost</button>
+      <button data-key="left" aria-label="Steer left"><span class="turn"></span></button>
+      <button data-key="right" aria-label="Steer right"><span class="turn"></span></button>
+      <button data-key="brake"><span class="brake-icon" aria-hidden="true"></span>Brake</button>
+      <button data-key="boost"><span class="bolt" aria-hidden="true"></span>Boost</button>
     </div>
     <div class="row">
-      <button id="tilt">Enable tilt</button
-      ><button id="center">Recenter</button>
+      <button id="tilt" aria-pressed="false">Enable tilt</button>
+      <button id="center" disabled>Recenter</button>
       <button id="phone-pause" disabled>Pause</button>
     </div>
-    <p id="tip">
-      Hold your phone at a comfortable angle. Tilt left or right to steer and
-      tip forward for boost.
+    <p id="tip" role="status">
+      Tilt to steer and tip forward to boost.
     </p>
-    <script src="js/pair.js"></script>
+    <p id="fs-help" role="status" hidden></p>
+    <script src="js/pair.js?v=2"></script>
   </body>
 </html>

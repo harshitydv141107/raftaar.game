@@ -37,11 +37,11 @@
   };
 
   R.CARS = [
-    "Hyper GT",
-    "Mister Beef",
-    "Fast Charger",
-    "Sputnik Sport",
-    "Wings of Freedom",
+    "Ford Mustang GT3",
+    "BMW M4 GT3 Evo",
+    "Porsche Mission S GT3",
+    "BMW M4 Widebody Modified",
+    "2023 Porsche Mission X Concept",
   ];
 
   // [skyTint, fogColor, sunColor, sunPower, hemiIntensity, envIntensity, fogFar, cssGradient]
@@ -101,7 +101,7 @@
       exposure: 1.02,
       glow: 0.15,
       threshold: 1,
-      grade: 0,
+      grade: 0.32,
     },
     Medium: {
       label: "Balanced",
@@ -113,7 +113,7 @@
       exposure: 1.06,
       glow: 0.18,
       threshold: 1.12,
-      grade: 0,
+      grade: 0.58,
     },
     High: {
       label: "Realistic",
@@ -125,7 +125,7 @@
       exposure: 0.91,
       glow: 0.14,
       threshold: 1.42,
-      grade: 0.24,
+      grade: 0.62,
       realistic: true,
       probeInterval: 1000,
       particleDensity: 0.75,
@@ -193,8 +193,8 @@
       Ultra: { enabled: true, size: 4096, radius: 2.9, type: "PCFSoft" },
     },
     texture: {
-      Low: { size: 256, anisotropy: 1, mipmaps: false },
-      Medium: { size: 512, anisotropy: 4, mipmaps: true },
+      Low: { size: 256, anisotropy: 2, mipmaps: true },
+      Medium: { size: 1024, anisotropy: 8, mipmaps: true },
       High: { size: 1024, anisotropy: 8, mipmaps: true },
       Ultra: { size: 2048, anisotropy: 16, mipmaps: true },
     },

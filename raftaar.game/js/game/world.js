@@ -374,7 +374,7 @@
       for (let i = 0; i < items.length; i++) {
         const d2 = items[i][0].distanceToSquared(pos);
         const level = R.detailLevel(d2, levels[i], near, mid);
-        const limit = far + (density === "towerRatio" ? 30 : 10);
+        const limit = far + 10;
         const next =
           i < count &&
           !(t.realistic && density && R.inPaddock(items[i][0])) &&
@@ -405,6 +405,13 @@
         mesh.boundingSphere = null;
       }
     }
+    const skylineRange = (far + 30) ** 2;
+    for (const tower of groups.Buildings.children) {
+      tower.visible =
+        tower.userData.density < t.env.towerRatio * t.detail &&
+        tower.position.distanceToSquared(pos) < skylineRange &&
+        !(t.realistic && R.inPaddock(tower.position));
+    }
     const gateLevel = R.detailLevel(
       gate.position.distanceToSquared(pos),
       gate.level,
@@ -433,25 +440,9 @@
   const treeDeep = [[], [], [], []];
   const lights = [];
   const lampGlowPositions = [];
-  const towers = [];
+  const towerSites = [];
   const edges = [];
   const lamp = new T.MeshBasicMaterial({ color: 0xffe0a3, toneMapped: false });
-
-  const windows = texture(256, 512, (ctx) => {
-    ctx.fillStyle = "#3a4b5c";
-    ctx.fillRect(0, 0, 256, 512);
-    for (let y = 0; y < 512; y += 20) {
-      for (let x = 0; x < 256; x += 16) {
-        ctx.fillStyle =
-          Math.random() < 0.28
-            ? Math.random() < 0.3
-              ? "#c7e7ff"
-              : "#ffdfa1"
-            : "#1c2e3f";
-        ctx.fillRect(x + 2, y + 3, 11, 11);
-      }
-    }
-  });
 
   function pushTree(bucket, d, offset, minScaleMul = 1, maxScaleMul = 1.08) {
     const p = at(d, offset).p;
@@ -543,9 +534,9 @@
           );
         }
       }
-      if (i % 13 === 0 && s === 1) {
-        const h = 11 + Math.random() * 28;
-        towers.push([at(d, s * 46).p.setY(h / 2), 12.5, h, 11.5, yaw]);
+      if (i % 12 === (s === 1 ? 0 : 6)) {
+        const site = at(d, s * (41 + (i % 5) * 2));
+        towerSites.push(site);
       }
     }
   }
@@ -672,38 +663,6 @@
     });
   }
 
-  const towerMat = mat(0xffffff, {
-    map: windows,
-    emissiveMap: windows,
-    emissive: 0xffffff,
-    metalness: 0.76,
-    roughness: 0.18,
-    envMapIntensity: 2.1,
-  });
-  const facade = new T.MeshLambertMaterial({
-    map: windows,
-    side: T.DoubleSide,
-  });
-  batch(
-    towers,
-    groups.Buildings,
-    [
-      [cube, towerMat, true],
-      [cube, facade],
-      [panel, facade],
-    ],
-    "towerRatio",
-  );
-  // Extra rooftop trim only in the nearest band.
-  const trim = towers.map(([pos, w, , d, yaw]) => [
-    pos.clone().setY(pos.y * 2),
-    w + 0.5,
-    0.45,
-    d + 0.5,
-    yaw,
-  ]);
-  batch(trim, groups.Buildings, [[cube, steel]], "towerRatio");
-
   // Start / finish truss gantry
   const gate = new T.Group();
   scene.add(gate);
@@ -756,76 +715,73 @@
     gate,
   ).castShadow = false;
 
-  // Animals alongside the circuit
-  const animalMats = [];
-  function animal(k) {
-    const g = new T.Group();
-    const [c, s] = [
-      [0xeeeeee, 1.2],
-      [0x9a6232, 1],
-      [0x77777f, 2],
-    ][k];
-    const m = (animalMats[k] ||= mat(c, { metalness: 0, roughness: 0.9 }));
-    const bx = (w, h, d, x, y, z) => {
-      const part = add(cube, m, x, y, z, g);
-      part.scale.set(w, h, d);
-      return part;
-    };
-    bx(1, 0.9, 1.8, 0, 1.3, 0);
-    for (const x of [-0.35, 0.35]) {
-      for (const z of [-0.65, 0.65]) bx(0.22, 0.9, 0.22, x, 0.45, z);
+  const facades = new Set();
+  R.lightBuildings = (weather) => {
+    const glow = weather === "Night" ? 0.46 : weather === "Sunset" ? 0.15 : 0.04;
+    for (const material of facades) material.emissiveIntensity = glow;
+  };
+
+  function buildSkyline(city) {
+    city.traverse((part) => {
+      if (!part.isMesh || !part.material.map) return;
+      const material = part.material;
+      registerTexture(material.map);
+      material.roughness = 0.42;
+      material.metalness = 0.14;
+      material.emissive.setHex(0xffddb2);
+      material.emissiveMap = material.map;
+      facades.add(material);
+    });
+    R.lightBuildings(R.state.weather);
+    const buildings = groups.Buildings;
+    for (const { p, h } of towerSites) {
+      // Curves can put a site across a different section of the circuit.
+      if (mapPoints.some((point) => point.distanceToSquared(p) < 32 ** 2)) continue;
+      if (buildings.children.some((other) => other.position.distanceToSquared(p) < 29 ** 2))
+        continue;
+      const index = buildings.children.length;
+      const tower = city.children[(index * 7) % city.children.length].clone();
+      tower.position.copy(p).setY(-0.1);
+      tower.rotation.y = h;
+      tower.userData.density = (index * 0.618034) % 1;
+      buildings.add(tower);
     }
-    g.head = bx(0.6, 0.6, 0.7, 0, 1.9, -1.1);
-    if (k === 1) {
-      for (const x of [-0.2, 0.2]) bx(0.08, 0.6, 0.08, x, 2.45, -1.1);
-    }
-    if (k === 2) {
-      bx(0.24, 1.2, 0.24, 0, 1.3, -1.5);
-      for (const x of [-0.5, 0.5]) bx(0.45, 0.7, 0.1, x, 2, -1);
-    }
-    g.scale.setScalar(s);
-    return g;
+    lastTuning = null;
+    R.markEnvDirty();
   }
 
   const zoo = [];
-  for (let d = 25, i = 0; d < LEN; d += 23, i++) {
-    const s = i % 2 ? 1 : -1;
-    const o = at(d, s * (17 + ((i * 3) % 6)));
-    const a = animal(i % 3);
-    a.position.copy(o.p);
-    a.rotation.y = o.h + s * 1.4;
-    groups.Janwar.add(a);
-    zoo.push(a);
-  }
-
-  // Nitro bottles
-  const bg = new T.LatheGeometry(
-    [
-      [0, 0],
-      [0.45, 0],
-      [0.45, 1],
-      [0.18, 1.3],
-      [0.18, 1.6],
-      [0, 1.6],
-    ].map((p) => new T.Vector2(...p)),
-    16,
-  );
-  const blue = new T.MeshPhysicalMaterial({
-    color: 0x22d3ee,
-    emissive: 0x0ea5b8,
-    emissiveIntensity: 0.75,
-    metalness: 0.75,
-    roughness: 0.18,
-    clearcoat: 1.0,
-    envMapIntensity: 1.8,
-  });
-  const cap = new T.CylinderGeometry(0.22, 0.22, 0.2, 10);
   const cans = Array.from({ length: R.CONSTANTS.NITRO_COUNT }, () => {
-    const m = add(bg, blue, 0, 0.4, 0);
-    add(cap, lamp, 0, 1.7, 0, m);
+    const m = new T.Group();
     m.visible = false;
+    scene.add(m);
     return { m, d: 0, x: 0, lap: -1, shownLap: -1 };
   });
+
+  let trackModels;
+  R.loadTrackModels = () => (trackModels ||= Promise.all([
+    R.loadModel("animals"), R.loadModel("nitro"), R.loadModel("buildings"),
+  ]).then(([animals, bottle, city]) => {
+    buildSkyline(city);
+    for (const model of [animals, bottle]) model.traverse((part) => {
+      if (part.isMesh) part.castShadow = part.receiveShadow = true;
+    });
+    for (let d = 25, i = 0; d < LEN; d += 23, i++) {
+      const side = i % 2 ? 1 : -1;
+      const spot = at(d, side * (17 + ((i * 3) % 6)));
+      const animal = animals.children[i % animals.children.length].clone();
+      animal.position.copy(spot.p);
+      animal.rotation.y = spot.h + (side > 0 ? Math.PI : 0);
+      groups.Janwar.add(animal);
+      zoo.push(animal);
+    }
+    for (const can of cans) can.m.add(bottle.clone());
+    R.state.needsRender = true;
+  }).catch((error) => {
+    trackModels = null;
+    throw error;
+  }));
+  R.loadTrackModels().catch(() => R.showNotice("Could not load the trackside models."));
 
   const MAX_RAIN = R.GRAPHICS_TABLES.particle.Ultra.rainCount;
   const rainPoints = new Float32Array(6 * MAX_RAIN);
@@ -894,7 +850,6 @@
   R.groups = groups;
   R.road = road;
   R.puddleMap = puddleMap;
-  R.towerMat = towerMat;
   R.lamp = lamp;
   R.lampGlows = lampGlowGroup;
   R.mountains = mountains;

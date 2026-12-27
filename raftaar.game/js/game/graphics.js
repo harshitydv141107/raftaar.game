@@ -107,7 +107,7 @@
 
   const scene = new T.Scene();
   const cam = new T.PerspectiveCamera(55, 1, 0.12, 1600);
-  const trackedTextures = [];
+  const trackedTextures = new Set();
 
   // Lighting
   const hemi = new T.HemisphereLight(0xdceaff, 0x8e7c6a, 1.5);
@@ -216,6 +216,10 @@
 
   let skyEnvRT = null;
   let liveEnvRT = null;
+  let previousEnvRT = null;
+  let blendedEnvRT = null;
+  let blendStarted = 0;
+  let probeFace = 0;
   let lastEnvUpdate = -Infinity;
   let envDirty = true;
   let activeCubeSize = 0;
@@ -223,6 +227,14 @@
   let cubeCam = null;
 
   function disposeCubeCam() {
+    probeFace = 0;
+    if (scene.environment === blendedEnvRT?.texture ||
+        scene.environment === previousEnvRT?.texture)
+      scene.environment = skyEnvRT?.texture || null;
+    blendedEnvRT?.dispose();
+    previousEnvRT?.dispose();
+    blendedEnvRT = previousEnvRT = null;
+    blendMaterial.uniforms.before.value = blendMaterial.uniforms.after.value = null;
     if (cubeCam) {
       scene.remove(cubeCam);
       cubeCam = null;
@@ -255,6 +267,8 @@
       minFilter: T.LinearFilter,
     });
     cubeCam = new T.CubeCamera(0.4, 1050, cubeRT);
+    cubeCam.coordinateSystem = ren.coordinateSystem;
+    cubeCam.updateCoordinateSystem();
     scene.add(cubeCam);
     envDirty = true;
   }
@@ -272,6 +286,55 @@
   }
 
   const skyPosition = new T.Vector3();
+  const hiddenCars = [];
+  // Interpolate the prefiltered lighting atlas once for all reflective surfaces.
+  const blendMaterial = new T.ShaderMaterial({
+    uniforms: {
+      before: { value: null },
+      after: { value: null },
+      fraction: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0., 1.);
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform sampler2D before, after;
+      uniform float fraction;
+      void main() {
+        gl_FragColor = mix(texture2D(before, vUv), texture2D(after, vUv), fraction);
+      }`,
+    depthTest: false,
+    depthWrite: false,
+  });
+  function blendReflections(now) {
+    if (!previousEnvRT || !liveEnvRT) return;
+    const fraction = T.MathUtils.smoothstep(now - blendStarted, 0, 360);
+    if (fraction >= 1) {
+      scene.environment = liveEnvRT.texture;
+      return;
+    }
+    if (!blendedEnvRT) {
+      blendedEnvRT = new T.WebGLRenderTarget(liveEnvRT.width, liveEnvRT.height, {
+        type: rtType,
+        depthBuffer: false,
+      });
+      blendedEnvRT.texture.mapping = T.CubeUVReflectionMapping;
+    }
+    blendMaterial.uniforms.before.value = previousEnvRT.texture;
+    blendMaterial.uniforms.after.value = liveEnvRT.texture;
+    blendMaterial.uniforms.fraction.value = fraction;
+    const target = ren.getRenderTarget();
+    quadMesh.material = blendMaterial;
+    ren.setRenderTarget(blendedEnvRT);
+    ren.render(postScene, postCam);
+    ren.setRenderTarget(target);
+    scene.environment = blendedEnvRT.texture;
+  }
+
   function refreshLiveReflections(now, force = false) {
     const tuning = R.getActiveTuning();
     const refl = tuning.reflection;
@@ -294,31 +357,56 @@
       R.state.page === "race" || R.state.benchmarking
         ? tuning.reflectionInterval
         : Math.max(1400, refl.interval * 2);
-    if (!force && !envDirty && now - lastEnvUpdate < interval) return;
-    lastEnvUpdate = now;
-    envDirty = false;
+    blendReflections(now);
+    if (force || envDirty) probeFace = 0;
+    if (probeFace === 0) {
+      if (!force && !envDirty && now - lastEnvUpdate < interval) return;
+      if (!force && !envDirty && body.position.distanceToSquared(cubeCam.position) < 9)
+        return;
+      // Hold the origin fixed while spreading the six views over six frames.
+      cubeCam.position.copy(body.position).setY(1.35);
+      envDirty = false;
+    }
+    if (probeFace === 6) {
+      const next = pmrem.fromCubemap(cubeRT.texture, previousEnvRT);
+      previousEnvRT = liveEnvRT;
+      liveEnvRT = next;
+      scene.environment = previousEnvRT?.texture || next.texture;
+      probeFace = 0;
+      lastEnvUpdate = blendStarted = now;
+      return;
+    }
 
     const previous = scene.environment;
+    const target = ren.getRenderTarget();
     const shadowUpdate = ren.shadowMap.autoUpdate;
     const shadowDirty = ren.shadowMap.needsUpdate;
     const position = skyPosition.copy(sky.position);
     const visible = body.visible;
     try {
       body.visible = false;
+      for (const opponent of R.state.opponents) {
+        if (!opponent.m.visible) continue;
+        hiddenCars.push(opponent.m);
+        opponent.m.visible = false;
+      }
       scene.environment = skyEnvRT?.texture || null;
-      cubeCam.position.copy(body.position).setY(1.35);
       sky.position.copy(cubeCam.position);
       ren.shadowMap.autoUpdate = ren.shadowMap.needsUpdate = false;
       if (tuning.realistic) R.circuit?.excludeFromProbe(true);
-      cubeCam.update(ren, scene);
-      liveEnvRT = pmrem.fromCubemap(cubeRT.texture, liveEnvRT);
+      ren.setRenderTarget(cubeRT, probeFace);
+      ren.render(scene, cubeCam.children[probeFace]);
+      probeFace++;
     } finally {
+      ren.setRenderTarget(target);
+      for (const car of hiddenCars) car.visible = true;
+      hiddenCars.length = 0;
       if (tuning.realistic) R.circuit?.excludeFromProbe(false);
       ren.shadowMap.autoUpdate = shadowUpdate;
       ren.shadowMap.needsUpdate = shadowDirty;
       sky.position.copy(position);
       body.visible = visible;
-      scene.environment = liveEnvRT?.texture || previous;
+      scene.environment = previous;
     }
   }
 
@@ -420,12 +508,12 @@
       varying vec2 vUv;
 
       vec3 sampleScene(vec2 uv) {
+        vec3 rgbM = texture2D(tDiffuse, uv).rgb;
         if (uFxaa > 0.5) {
           vec3 rgbNW = texture2D(tDiffuse, uv + vec2(-1.0, -1.0) * uTexel).rgb;
           vec3 rgbNE = texture2D(tDiffuse, uv + vec2( 1.0, -1.0) * uTexel).rgb;
           vec3 rgbSW = texture2D(tDiffuse, uv + vec2(-1.0,  1.0) * uTexel).rgb;
           vec3 rgbSE = texture2D(tDiffuse, uv + vec2( 1.0,  1.0) * uTexel).rgb;
-          vec3 rgbM  = texture2D(tDiffuse, uv).rgb;
           vec3 luma = vec3(0.299, 0.587, 0.114);
           float lumaNW = dot(rgbNW, luma);
           float lumaNE = dot(rgbNE, luma);
@@ -450,9 +538,11 @@
             texture2D(tDiffuse, uv + dir * 0.5).rgb
           );
           float lumaB = dot(rgbB, luma);
-          return (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+          vec3 filtered = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+          float edge = (lumaMax - lumaMin) / max(.15, lumaMax);
+          rgbM = mix(rgbM, filtered, smoothstep(.08, .25, edge));
         }
-        return texture2D(tDiffuse, uv).rgb;
+        return rgbM;
       }
 
       vec3 acesFilm(vec3 x) {
@@ -493,11 +583,16 @@
           col += texture2D(tBloom, vUv).rgb * uBloomStrength;
         }
 
-        float luma = dot(col,vec3(.2126,.7152,.0722));
-        col = mix(vec3(luma),col,1.0 + .09*uGrade);
-        col *= mix(vec3(1.),mix(vec3(.93,1.,1.08),vec3(1.06,1.01,.96),smoothstep(.05,.8,luma)),uGrade);
-        col *= 1.0 - uGrade*.28*dot(vUv-.5,vUv-.5);
-        col = linearToSrgb(acesFilm(col * uExposure));
+        col = acesFilm(col * uExposure);
+        float luma = dot(col, vec3(.2126, .7152, .0722));
+        vec3 shadows = vec3(.91, 1.015, 1.12);
+        vec3 highlights = vec3(1.055, 1.012, .94);
+        vec3 graded = mix(vec3(luma), col, 1.10);
+        graded *= mix(shadows, highlights, smoothstep(.06, .82, luma));
+        graded = mix(graded, smoothstep(vec3(0.), vec3(1.), graded), .14);
+        col = mix(col, graded, uGrade);
+        col *= 1.0 - uGrade*.26*dot(vUv-.5,vUv-.5);
+        col = linearToSrgb(col);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -733,7 +828,7 @@
   }
 
   function registerTexture(tex) {
-    trackedTextures.push(tex);
+    trackedTextures.add(tex);
     const t = R.getActiveTuning().texture;
     tex.anisotropy = Math.min(t.anisotropy, maxAniso);
     return tex;
@@ -884,10 +979,7 @@
         (activeRain ? 2.9 : 1.3) * tuning.reflection.envScale;
       R.road.needsUpdate = true;
     }
-    if (R.towerMat) {
-      R.towerMat.emissiveIntensity =
-        n === "Night" ? 1.95 : n === "Sunset" ? 0.45 : 0.1;
-    }
+    R.lightBuildings?.(n);
     if (R.lamp) {
       R.lamp.color.setHex(n === "Night" || stormWeather ? 0xffe6a8 : 0xffd78e);
     }
@@ -960,6 +1052,9 @@
     const rf = tuning.reflection;
 
     ren.toneMappingExposure = tuning.profile.exposure;
+    ren.domElement.style.filter = needsPostPass()
+      ? "none"
+      : "contrast(1.04) saturate(1.08)";
 
     // Shadows (dispose old map when size/type changes)
     const desiredType =
@@ -1059,6 +1154,18 @@
   R.sunGlow = sunGlow;
   R.sunGlowMat = sunGlowMat;
   R.resize = resize;
+  // Compile against the same target as the race so the color-space and
+  // tone-mapping shader variants are ready before the countdown.
+  R.prepareCar = (model) => {
+    if (R.state.contextLost) return;
+    const target = ren.getRenderTarget();
+    try {
+      ren.setRenderTarget(sceneRT);
+      ren.compile(model, cam, scene);
+    } finally {
+      ren.setRenderTarget(target);
+    }
+  };
   R.renderFrame = renderFrame;
   R.refreshLiveReflections = refreshLiveReflections;
   R.markEnvDirty = () => {
@@ -1075,7 +1182,7 @@
   // Release listeners and stale GPU handles while their original context is
   // lost. CPU geometry, textures and the active race remain available.
   R.releaseGraphics = () => {
-    const resources = new Set([quadGeo, brightMat, blurMat, compositeMat]);
+    const resources = new Set([quadGeo, brightMat, blurMat, compositeMat, blendMaterial]);
     scene.traverse((node) => {
       if (node.geometry) resources.add(node.geometry);
       if (node.isInstancedMesh) resources.add(node);

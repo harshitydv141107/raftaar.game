@@ -7,12 +7,15 @@ import json
 import math
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
+import time
+import webbrowser
 
 ROOT = Path(__file__).resolve().parent
 SSL_DIR = ROOT / '.ssl'
@@ -32,18 +35,25 @@ DESKTOP = {
     'assets/cover.jpg',
     'assets/alpine.js',
     'assets/trees.js',
+    'assets/buildings.js',
+    'assets/animals.js',
+    'assets/nitro.js',
     'assets/previews/trees.js',
     'js/game/config.js',
     'js/game/graphics.js',
     'js/game/performance.js',
     'js/game/circuit.js',
+    'js/game/models.js',
+    'js/game/music.js',
     'js/game/world.js',
     'js/game/car-detail.js',
     'js/game/assets.js',
     'js/game/effects.js',
     'js/game/hud.js',
     'js/game/main.js',
-} | {f'assets/cars/c{i}.js' for i in range(5)} | {
+} | {f'assets/music/{track.name}' for track in (ROOT / 'assets/music').glob('*.mp3')} | {
+    f'assets/cars/c{i}.js' for i in range(5)
+} | {
     f'assets/previews/car{i}.png' for i in range(5)
 }
 
@@ -65,6 +75,7 @@ updates = Condition()
 version = 0
 controls = b'{}'
 telemetry = b'{}'
+last_telemetry = 0
 link = ''
 
 
@@ -159,6 +170,7 @@ class RaceHTTPServer(ThreadingHTTPServer):
 
 class RaceServer(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
 
     def log_message(self, *args):
         pass
@@ -173,6 +185,40 @@ class RaceServer(BaseHTTPRequestHandler):
             if data:
                 self.wfile.write(data)
         except OSError:
+            return
+
+    def serve_music(self, target):
+        # Browsers seek into each track as soon as its duration is known.
+        size = target.stat().st_size
+        start, end = 0, size - 1
+        requested = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', ''))
+        if requested:
+            first, last = requested.groups()
+            if first:
+                start = int(first)
+                if last:
+                    end = min(end, int(last))
+            else:
+                start = max(0, size - int(last or 0))
+            if start > end:
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+        self.send_response(206 if requested else 200)
+        self.send_header('Content-Type', 'audio/mpeg')
+        self.send_header('Accept-Ranges', 'bytes')
+        if requested:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.send_header('Content-Length', str(end - start + 1))
+        self.end_headers()
+        try:
+            with target.open('rb') as track:
+                track.seek(start)
+                self.wfile.write(track.read(end - start + 1))
+        except OSError:
+            # A new seek can cancel the previous request.
             return
 
     def do_GET(self):
@@ -192,9 +238,21 @@ class RaceServer(BaseHTTPRequestHandler):
             if not target.is_file():
                 self.send_error(404)
                 return
-            self.respond(target.read_bytes(), guess_mime(name))
+            if name.endswith('.mp3'):
+                self.serve_music(target)
+            else:
+                self.respond(target.read_bytes(), guess_mime(name))
         elif local and name == 'session':
-            payload = json.dumps({'pin': PIN, 'link': link, 'token': TOKEN}).encode('utf-8')
+            session = {'pin': PIN, 'link': link, 'token': TOKEN}
+            turn_urls = [url.strip() for url in os.getenv('RAFTAAR_TURN_URLS', '').split(',')
+                         if url.strip().startswith(('turn:', 'turns:'))]
+            if turn_urls:
+                session['turn'] = {
+                    'urls': turn_urls,
+                    'username': os.getenv('RAFTAAR_TURN_USERNAME', ''),
+                    'credential': os.getenv('RAFTAAR_TURN_PASSWORD', ''),
+                }
+            payload = json.dumps(session).encode('utf-8')
             self.respond(payload, 'application/json; charset=utf-8')
         elif local and name == 'events':
             token = parse_qs(url.query).get('token', [''])[0]
@@ -223,7 +281,7 @@ class RaceServer(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        global controls, version, telemetry
+        global controls, version, telemetry, last_telemetry
         url = urlsplit(self.path)
         if url.path == '/telemetry':
             token = parse_qs(url.query).get('token', [''])[0]
@@ -241,6 +299,7 @@ class RaceServer(BaseHTTPRequestHandler):
                     'speed': int(data['speed']),
                     'nitro': int(data['nitro']),
                 }).encode('utf-8')
+                last_telemetry = time.monotonic()
                 self.respond(b'ok')
             except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
                 self.send_error(400)
@@ -268,7 +327,9 @@ class RaceServer(BaseHTTPRequestHandler):
                 controls = payload
                 version += 1
                 updates.notify_all()
-            self.respond(telemetry, 'application/json')
+            # A valid PIN alone does not mean the desktop has received input.
+            reply = telemetry if time.monotonic() - last_telemetry < 2 else b'{}'
+            self.respond(reply, 'application/json')
         except (ValueError, KeyError, TypeError, OverflowError):
             self.send_error(400)
         except OSError:
@@ -290,15 +351,18 @@ if __name__ == '__main__':
             except Exception as exc:
                 print('Warning: HTTPS unavailable (' + str(exc) + '). Falling back to HTTP (touch controls only).', flush=True)
         port = server.server_port
-        query = f'pin={PIN}&mode=local' if scheme == 'https' else f'pin={PIN}'
+        query = f'pin={PIN}&mode=local'
         link = f'{scheme}://{ip}:{port}/phone.html?{query}'
         desktop = f'{scheme}://127.0.0.1:{port}/'
         print('Open on the computer:', desktop, flush=True)
         print('Phone on the same Wi-Fi:', link, flush=True)
+        print('Phone on mobile data or another Wi-Fi? Select Different networks on the Connect phone screen.', flush=True)
         if scheme == 'https':
             print('Note: Self-signed cert -> tap Advanced -> Proceed on both computer and phone (required for gyro/tilt).', flush=True)
         print('Keep this window open. Press Ctrl+C to stop.', flush=True)
-        if sys.platform == 'darwin':
+        if '--open' in sys.argv:
+            webbrowser.open(desktop)
+        elif sys.platform == 'darwin':
             subprocess.Popen(['open', desktop])
         try:
             server.serve_forever()
