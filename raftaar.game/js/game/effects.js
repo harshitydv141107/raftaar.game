@@ -90,11 +90,27 @@
     thud.stop(now + 0.2);
   }
 
-  // Instanced spark & smoke particle pools
+  // Instanced spark, smoke, dust, spray & rain splash pools
   const MAX_SPARKS = 140;
   const MAX_SMOKE = 90;
+  const MAX_SPLASH = 64;
   const sparkData = [];
   const smokeData = [];
+  const splashData = [];
+
+  const splashMesh = new T.InstancedMesh(
+    new T.RingGeometry(0.11, 0.22, 12).rotateX(-Math.PI / 2),
+    new T.MeshBasicMaterial({
+      color: 0xcbe4ff,
+      transparent: true,
+      opacity: 0.4,
+      depthWrite: false,
+    }),
+    MAX_SPLASH,
+  );
+  splashMesh.frustumCulled = false;
+  splashMesh.visible = false;
+  scene.add(splashMesh);
 
   const sparkMesh = new T.InstancedMesh(
     new T.BoxGeometry(0.16, 0.16, 0.52),
@@ -129,6 +145,7 @@
   const scratchOffset = new T.Vector3();
   let sparkCursor = 0;
   let smokeCursor = 0;
+  let splashCursor = 0;
 
   for (let i = 0; i < MAX_SPARKS; i++) {
     sparkTmp.scale.setScalar(0);
@@ -153,6 +170,12 @@
       s: 1,
     });
   }
+  for (let i = 0; i < MAX_SPLASH; i++) {
+    sparkTmp.scale.setScalar(0);
+    sparkTmp.updateMatrix();
+    splashMesh.setMatrixAt(i, sparkTmp.matrix);
+    splashData.push({ life: 0, maxLife: 1, p: new T.Vector3(), s: 1 });
+  }
 
   function resetCrashFX() {
     sparkTmp.scale.setScalar(0);
@@ -165,11 +188,17 @@
       smokeData[i].life = 0;
       smokeMesh.setMatrixAt(i, sparkTmp.matrix);
     }
+    for (let i = 0; i < MAX_SPLASH; i++) {
+      splashData[i].life = 0;
+      splashMesh.setMatrixAt(i, sparkTmp.matrix);
+    }
     sparkMesh.instanceMatrix.needsUpdate = true;
     smokeMesh.instanceMatrix.needsUpdate = true;
-    sparkMesh.visible = smokeMesh.visible = false;
+    splashMesh.instanceMatrix.needsUpdate = true;
+    sparkMesh.visible = smokeMesh.visible = splashMesh.visible = false;
     sparkCursor = 0;
     smokeCursor = 0;
+    splashCursor = 0;
   }
 
   function spawnSparks(pos, count = 16, speed = 14) {
@@ -249,9 +278,18 @@
     sm.s = scale * (0.65 + Math.random() * 0.5);
   }
 
+  function spawnSplash(pos, scale = 1) {
+    const sl = splashData[splashCursor];
+    splashCursor = (splashCursor + 1) % MAX_SPLASH;
+    sl.life = sl.maxLife = 0.28 + Math.random() * 0.18;
+    sl.p.set(pos.x, 0.04, pos.z);
+    sl.s = scale * (0.7 + Math.random() * 0.8);
+  }
+
   function stepCrashFX(dt) {
     let dirtySp = false;
     let dirtySm = false;
+    let dirtySl = false;
     for (let i = 0; i < MAX_SPARKS; i++) {
       const sp = sparkData[i];
       if (sp.life <= 0) continue;
@@ -313,6 +351,24 @@
     smokeMesh.visible = dirtySm;
     if (dirtySp) sparkMesh.instanceMatrix.needsUpdate = true;
     if (dirtySm) smokeMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < MAX_SPLASH; i++) {
+      const sl = splashData[i];
+      if (sl.life <= 0) continue;
+      dirtySl = true;
+      sl.life -= dt;
+      if (sl.life <= 0) {
+        sparkTmp.scale.setScalar(0);
+      } else {
+        const t = 1 - sl.life / sl.maxLife;
+        sparkTmp.position.copy(sl.p);
+        sparkTmp.rotation.set(0, 0, 0);
+        sparkTmp.scale.setScalar(sl.s * (0.4 + t * 2.2) * (1 - t * 0.35));
+      }
+      sparkTmp.updateMatrix();
+      splashMesh.setMatrixAt(i, sparkTmp.matrix);
+    }
+    splashMesh.visible = dirtySl;
+    if (dirtySl) splashMesh.instanceMatrix.needsUpdate = true;
   }
 
   R.initAudio = initAudio;
@@ -323,6 +379,7 @@
   R.spawnSparks = spawnSparks;
   R.spawnSmoke = spawnSmoke;
   R.spawnDust = spawnDust;
+  R.spawnSplash = spawnSplash;
   R.stepCrashFX = stepCrashFX;
   R.resetCrashFX = resetCrashFX;
 })();

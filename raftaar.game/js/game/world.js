@@ -35,6 +35,14 @@
     Math.max(256, initial.size / 2),
     false,
   );
+  let asphaltNormal =
+    initial.size > 256 ? R.buildNormalFromCanvas(asphalt.image, 1.9) : null;
+  let grassNormal =
+    initial.size > 256 ? R.buildNormalFromCanvas(grass.image, 1.2) : null;
+  let gravelNormal =
+    initial.size > 256 ? R.buildNormalFromCanvas(gravel.image, 2.2) : null;
+  if (grassNormal) grassNormal.repeat.set(82, 82);
+  if (gravelNormal) gravelNormal.repeat.set(1, 3);
   function makePuddleMap(size) {
     return texture(
       size,
@@ -81,18 +89,91 @@
   grass.repeat.set(82, 82);
   gravel.repeat.set(1, 3);
 
+  // Unified road shader: rubber tire wear + animated GPU wet puddles & rain ripples
+  const emptyWear = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  emptyWear.needsUpdate = true;
+  const roadUniforms = {
+    uWetness: { value: 0 },
+    uTime: { value: 0 },
+    uRipples: { value: 0 },
+    uUseWear: { value: 0 },
+    uWearMap: { value: emptyWear },
+  };
+
   const road = mat(0xffffff, {
     map: asphalt,
-    bumpMap: asphalt,
+    normalMap: asphaltNormal,
+    normalScale: new T.Vector2(0.75, 0.75),
+    bumpMap: asphaltNormal ? null : asphalt,
     bumpScale: 0.036,
     roughness: 0.52,
     metalness: 0.14,
     envMapIntensity: 1.3,
   });
 
+  road.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, roadUniforms);
+    shader.vertexShader =
+      "varying vec3 vWetWorldPos;\n" +
+      shader.vertexShader.replace(
+        "#include <worldpos_vertex>",
+        "#include <worldpos_vertex>\nvWetWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+      );
+    shader.fragmentShader =
+      `uniform float uWetness, uTime, uRipples, uUseWear;
+       uniform sampler2D uWearMap;
+       varying vec3 vWetWorldPos;
+       float wHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+       float wNoise(vec2 p){
+         vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+         return mix(mix(wHash(i),wHash(i+vec2(1.,0.)),f.x),mix(wHash(i+vec2(0.,1.)),wHash(i+vec2(1.,1.)),f.x),f.y);
+       }
+       vec2 wRipple(vec2 wp, float t){
+         vec2 c=floor(wp*0.52), l=fract(wp*0.52)-0.5;
+         float ph=fract(t*1.12+wHash(c)), d=length(l);
+         float r=sin((d-ph*0.48)*50.0)*exp(-d*6.2)*(1.0-ph);
+         return normalize(l+0.0001)*r;
+       }\n` +
+      shader.fragmentShader
+        .replace(
+          "#include <map_fragment>",
+          `#include <map_fragment>
+           float wearFactor = 1.0;
+           if (uUseWear > 0.5) {
+             wearFactor = texture2D(uWearMap, vMapUv * vec2(1.0, 0.25)).r;
+             diffuseColor.rgb *= mix(0.42, 1.0, wearFactor);
+           }
+           float wetMask = smoothstep(0.42, 0.7, wNoise(vWetWorldPos.xz*0.055)*0.7 + wNoise(vWetWorldPos.xz*0.14)*0.3);
+           if (uWetness > 0.005) {
+             diffuseColor.rgb *= mix(1.0, mix(0.68, 0.40, wetMask), uWetness);
+           }`,
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>
+           if (uUseWear > 0.5) {
+             roughnessFactor = clamp(roughnessFactor * (0.84 + 0.16 * wearFactor) + 0.06, 0.1, 0.94);
+           }
+           if (uWetness > 0.005) {
+             roughnessFactor = mix(roughnessFactor, mix(0.28, 0.048, wetMask), uWetness);
+           }`,
+        )
+        .replace(
+          "#include <normal_fragment_maps>",
+          `#include <normal_fragment_maps>
+           if (uWetness > 0.01 && uRipples > 0.5) {
+             vec2 rg = wRipple(vWetWorldPos.xz, uTime) + wRipple(vWetWorldPos.xz + vec2(3.7, 1.9), uTime * 1.29);
+             normal = normalize(normal + vec3(rg.x, 0.0, rg.y) * (0.09 * wetMask * uWetness));
+           }`,
+        );
+  };
+  road.customProgramCacheKey = () => "raftaar-road-pbr-v1";
+
   const shoulderMat = mat(0xffffff, {
     map: gravel,
-    bumpMap: gravel,
+    normalMap: gravelNormal,
+    normalScale: new T.Vector2(0.75, 0.75),
+    bumpMap: gravelNormal ? null : gravel,
     bumpScale: 0.024,
     roughness: 0.94,
     metalness: 0.02,
@@ -100,6 +181,8 @@
 
   const groundMat = mat(0xffffff, {
     map: grass,
+    normalMap: grassNormal,
+    normalScale: new T.Vector2(0.45, 0.45),
     roughness: 0.98,
     metalness: 0.0,
   });
@@ -123,6 +206,9 @@
 
   for (const tex of [asphalt, grass, gravel, puddleMap])
     applyTexProps(tex, initial);
+  for (const ntex of [asphaltNormal, grassNormal, gravelNormal]) {
+    if (ntex) applyTexProps(ntex, initial);
+  }
   puddleMap.colorSpace = T.NoColorSpace;
   if (initial.size <= 256) road.bumpMap = shoulderMat.bumpMap = null;
 
@@ -132,6 +218,9 @@
     const oldGrass = grass;
     const oldGravel = gravel;
     const oldPuddle = puddleMap;
+    const oldAN = asphaltNormal;
+    const oldGN = grassNormal;
+    const oldGrN = gravelNormal;
 
     asphalt = grit([72, 74, 80], 44, true, size, false);
     grass = grit([78, 94, 48], 50, false, size, false);
@@ -139,23 +228,32 @@
     puddleMap = makePuddleMap(size);
     puddleMap.colorSpace = T.NoColorSpace;
 
+    const useNorm = size > 256;
+    asphaltNormal = useNorm ? R.buildNormalFromCanvas(asphalt.image, 1.9) : null;
+    grassNormal = useNorm ? R.buildNormalFromCanvas(grass.image, 1.2) : null;
+    gravelNormal = useNorm ? R.buildNormalFromCanvas(gravel.image, 2.2) : null;
+
     grass.repeat.set(82, 82);
     gravel.repeat.set(1, 3);
-    applyTexProps(asphalt, tx);
-    applyTexProps(grass, tx);
-    applyTexProps(gravel, tx);
-    applyTexProps(puddleMap, tx);
+    if (grassNormal) grassNormal.repeat.set(82, 82);
+    if (gravelNormal) gravelNormal.repeat.set(1, 3);
+    for (const tex of [asphalt, grass, gravel, puddleMap, asphaltNormal, grassNormal, gravelNormal]) {
+      if (tex) applyTexProps(tex, tx);
+    }
 
     road.map = asphalt;
-    road.bumpMap = tx.size <= 256 ? null : asphalt;
+    road.normalMap = asphaltNormal;
+    road.bumpMap = !useNorm ? null : asphaltNormal ? null : asphalt;
     if (road.roughnessMap === oldPuddle) road.roughnessMap = puddleMap;
     road.needsUpdate = true;
 
     groundMat.map = grass;
+    groundMat.normalMap = grassNormal;
     groundMat.needsUpdate = true;
 
     shoulderMat.map = gravel;
-    shoulderMat.bumpMap = tx.size <= 256 ? null : gravel;
+    shoulderMat.normalMap = gravelNormal;
+    shoulderMat.bumpMap = !useNorm ? null : gravelNormal ? null : gravel;
     shoulderMat.needsUpdate = true;
 
     R.puddleMap = puddleMap;
@@ -164,6 +262,9 @@
     oldGrass.dispose();
     oldGravel.dispose();
     oldPuddle.dispose();
+    oldAN?.dispose();
+    oldGN?.dispose();
+    oldGrN?.dispose();
   }
 
   // Distant alpine mountain ring surrounding the circuit horizon
@@ -412,6 +513,12 @@
         tower.position.distanceToSquared(pos) < skylineRange &&
         !(t.realistic && R.inPaddock(tower.position));
     }
+    if (beaconGroup) {
+      beaconGroup.visible = groups.Buildings.visible;
+      for (const sp of beaconGroup.children) {
+        if (sp.userData.tower) sp.visible = sp.userData.tower.visible;
+      }
+    }
     const gateLevel = R.detailLevel(
       gate.position.distanceToSquared(pos),
       gate.level,
@@ -577,6 +684,48 @@
   }
   scene.add(lampGlowGroup);
 
+  // Single GPU-instanced volumetric light shaft cone batch under streetlamps
+  const lampBeamTex = texture(
+    64,
+    256,
+    (ctx, w, h) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0.0, "rgba(255,222,165,0.95)");
+      g.addColorStop(0.35, "rgba(255,198,125,0.42)");
+      g.addColorStop(1.0, "rgba(255,180,105,0.0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    },
+    false,
+  );
+  lampBeamTex.wrapS = lampBeamTex.wrapT = T.ClampToEdgeWrapping;
+  const lampBeamMat = new T.MeshBasicMaterial({
+    map: lampBeamTex,
+    color: 0xffd596,
+    transparent: true,
+    opacity: 0.08,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    side: T.DoubleSide,
+    toneMapped: false,
+  });
+  const lampBeams = new T.InstancedMesh(
+    new T.ConeGeometry(4.2, 8.2, 12, 1, true),
+    lampBeamMat,
+    lampGlowPositions.length,
+  );
+  lampGlowPositions.forEach((pos, i) => {
+    temp.position.set(pos.x, 4.05, pos.z);
+    temp.rotation.set(0, 0, 0);
+    temp.scale.set(1, 1, 1);
+    temp.updateMatrix();
+    lampBeams.setMatrixAt(i, temp.matrix);
+  });
+  lampBeams.castShadow = false;
+  lampBeams.receiveShadow = false;
+  lampBeams.visible = false;
+  scene.add(lampBeams);
+
   function foliage(planes) {
     const vertices = [],
       uv = [],
@@ -721,6 +870,20 @@
     for (const material of facades) material.emissiveIntensity = glow;
   };
 
+  const beaconMat = new T.SpriteMaterial({
+    map: radialGlowTexture([
+      [0.0, "rgba(255,40,40,1.0)"],
+      [0.35, "rgba(255,20,20,0.45)"],
+      [1.0, "rgba(200,0,0,0.0)"],
+    ]),
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    transparent: true,
+    toneMapped: false,
+  });
+  const beaconGroup = new T.Group();
+  scene.add(beaconGroup);
+
   function buildSkyline(city) {
     city.traverse((part) => {
       if (!part.isMesh || !part.material.map) return;
@@ -734,6 +897,7 @@
     });
     R.lightBuildings(R.state.weather);
     const buildings = groups.Buildings;
+    const boxMeasure = new T.Box3();
     for (const { p, h } of towerSites) {
       // Curves can put a site across a different section of the circuit.
       if (mapPoints.some((point) => point.distanceToSquared(p) < 32 ** 2)) continue;
@@ -745,6 +909,14 @@
       tower.rotation.y = h;
       tower.userData.density = (index * 0.618034) % 1;
       buildings.add(tower);
+      boxMeasure.setFromObject(tower);
+      if (boxMeasure.max.y > 26) {
+        const sp = new T.Sprite(beaconMat);
+        sp.position.set(p.x, boxMeasure.max.y + 0.6, p.z);
+        sp.scale.set(2.4, 2.4, 1);
+        sp.userData.tower = tower;
+        beaconGroup.add(sp);
+      }
     }
     lastTuning = null;
     R.markEnvDirty();
@@ -849,9 +1021,13 @@
   };
   R.groups = groups;
   R.road = road;
+  R.roadUniforms = roadUniforms;
   R.puddleMap = puddleMap;
   R.lamp = lamp;
   R.lampGlows = lampGlowGroup;
+  R.lampBeams = lampBeams;
+  R.lampBeamMat = lampBeamMat;
+  R.beaconGroup = beaconGroup;
   R.mountains = mountains;
   R.zoo = zoo;
   R.cans = cans;

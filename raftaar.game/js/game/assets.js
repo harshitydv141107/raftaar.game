@@ -179,6 +179,33 @@
     depthWrite: false,
     transparent: true,
   });
+  const headConeTex = texture(
+    64,
+    256,
+    (ctx, w, h) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0.0, "rgba(235,248,255,0.68)");
+      g.addColorStop(0.28, "rgba(205,236,255,0.24)");
+      g.addColorStop(1.0, "rgba(180,225,255,0.0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    },
+    false,
+  );
+  headConeTex.wrapS = headConeTex.wrapT = T.ClampToEdgeWrapping;
+  const headConeGeo = new T.ConeGeometry(2.1, 13, 10, 1, true);
+  headConeGeo.rotateX(Math.PI / 2);
+  headConeGeo.translate(0, 0, -6.5);
+  const headConeMat = new T.MeshBasicMaterial({
+    map: headConeTex,
+    color: 0xdff2ff,
+    transparent: true,
+    opacity: 0.2,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    side: T.DoubleSide,
+    toneMapped: false,
+  });
   const fleet = [];
   function createCar(i) {
     const g = new T.Group();
@@ -194,6 +221,10 @@
       sp.position.set(x, 0.69, -2.47);
       sp.scale.set(1.15, 0.57, 1);
       lights.add(sp);
+      const cone = new T.Mesh(headConeGeo, headConeMat);
+      cone.position.set(x, 0.62, -2.42);
+      cone.rotation.x = -0.06;
+      lights.add(cone);
     }
     lights.visible = false;
     g.add(lights);

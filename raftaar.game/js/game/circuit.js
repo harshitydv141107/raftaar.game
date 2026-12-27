@@ -375,31 +375,11 @@
         root.visible = active;
         if (active === enabled) return;
         enabled = active;
-        // Use road UVs to layer wear over the quality-controlled asphalt.
-        road.onBeforeCompile = active
-          ? (shader) => {
-              shader.uniforms.wear = { value: rubber };
-              shader.fragmentShader =
-                "uniform sampler2D wear;\n" +
-                shader.fragmentShader
-                  .replace(
-                    "#include <map_fragment>",
-                    `
-              #include <map_fragment>
-              float wearFactor=texture2D(wear, vMapUv*vec2(1.,.25)).r;
-              diffuseColor.rgb *= mix(.38,1.,wearFactor);
-            `,
-                  )
-                  .replace(
-                    "#include <roughnessmap_fragment>",
-                    `
-              #include <roughnessmap_fragment>
-              roughnessFactor=clamp(roughnessFactor*(.84+.16*wearFactor)+.08,.1,.94);
-            `,
-                  );
-            }
-          : previous;
-        road.needsUpdate = true;
+        // Layer rubber tire wear via the unified road shader uniforms (preserves wet puddles & ripples)
+        if (R.roadUniforms) {
+          R.roadUniforms.uWearMap.value = rubber;
+          R.roadUniforms.uUseWear.value = active ? 1 : 0;
+        }
         white.color.setHex(active ? 0xe0ded4 : 0xf4efe3);
         red.color.setHex(active ? 0xbc3024 : 0xd13318);
         steel.roughness = active ? 0.38 : 0.18;
@@ -417,6 +397,9 @@
         detail.visible = !skip;
       },
       dispose() {
+        if (R.roadUniforms && R.roadUniforms.uWearMap.value === rubber) {
+          R.roadUniforms.uUseWear.value = 0;
+        }
         rubber.dispose();
       },
     };

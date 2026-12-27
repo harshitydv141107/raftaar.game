@@ -135,8 +135,11 @@
   sun.shadow.bias = -0.00016;
   sun.shadow.radius = 2.0;
 
-  const head = new T.SpotLight(0xdff3ff, 0, 125, 0.56, 0.58, 1);
+  const head = new T.SpotLight(0xdff3ff, 0, 145, 0.56, 0.6, 1);
   scene.add(head, head.target);
+  // Localized dynamic nitro exhaust bounce light (intensity 0 when idle)
+  const nitroLight = new T.PointLight(0x3be8ff, 0, 22, 1.6);
+  scene.add(nitroLight);
   scene.fog = new T.Fog(0xb2bbcc, 48, 380);
 
   const sky = new T.Mesh(
@@ -199,6 +202,25 @@
   sunGlow.scale.set(220, 220, 1);
   sunGlow.renderOrder = -9;
   scene.add(sunGlow);
+
+  // Soft volumetric horizon atmospheric haze band aligned with sun azimuth
+  const horizonGlowMat = new T.SpriteMaterial({
+    map: radialGlowTexture([
+      [0.0, "rgba(255,196,142,0.34)"],
+      [0.5, "rgba(255,160,104,0.12)"],
+      [1.0, "rgba(255,130,80,0.0)"],
+    ]),
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    transparent: true,
+    toneMapped: false,
+  });
+  const sunHaze = new T.Sprite(horizonGlowMat);
+  sunHaze.scale.set(760, 320, 1);
+  sunHaze.renderOrder = -8;
+  sunHaze.visible = false;
+  scene.add(sunHaze);
 
   // Environment reflections (IBL)
   let pmrem = floatRT ? new T.PMREMGenerator(ren) : null;
@@ -383,8 +405,12 @@
     const shadowDirty = ren.shadowMap.needsUpdate;
     const position = skyPosition.copy(sky.position);
     const visible = body.visible;
+    const prevSunGlow = sunGlow.visible;
+    const prevSunHaze = sunHaze.visible;
     try {
       body.visible = false;
+      sunGlow.visible = false;
+      sunHaze.visible = false;
       for (const opponent of R.state.opponents) {
         if (!opponent.m.visible) continue;
         hiddenCars.push(opponent.m);
@@ -406,6 +432,8 @@
       ren.shadowMap.needsUpdate = shadowDirty;
       sky.position.copy(position);
       body.visible = visible;
+      sunGlow.visible = prevSunGlow;
+      sunHaze.visible = prevSunHaze;
       scene.environment = previous;
     }
   }
@@ -442,8 +470,11 @@
       void main() {
         vec3 col = texture2D(tDiffuse, vUv * uViewport).rgb;
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        float soft = smoothstep(uThreshold * 0.72, uThreshold * 1.35, lum);
-        gl_FragColor = vec4(col * soft, 1.0);
+        float knee = uThreshold * 0.45;
+        float soft = clamp(lum - uThreshold + knee, 0.0, 2.0 * knee);
+        soft = (soft * soft) / (4.0 * knee + 0.0001);
+        float contrib = max(soft, lum - uThreshold) / max(lum, 0.0001);
+        gl_FragColor = vec4(min(col * contrib, vec3(6.5)), 1.0);
       }
     `,
     uniforms: {
@@ -478,6 +509,38 @@
     depthWrite: false,
   });
 
+  // Weather-aware cinematic split-tone color grading presets
+  const GRADE_PRESETS = {
+    Day: {
+      shadow: new T.Color(0.95, 0.99, 1.04),
+      highlight: new T.Color(1.03, 1.01, 0.97),
+      saturation: 1.08,
+    },
+    Sunset: {
+      shadow: new T.Color(0.94, 0.91, 1.12),
+      highlight: new T.Color(1.08, 0.98, 0.88),
+      saturation: 1.14,
+    },
+    Night: {
+      shadow: new T.Color(0.82, 0.95, 1.15),
+      highlight: new T.Color(1.12, 1.02, 0.86),
+      saturation: 1.07,
+    },
+    Fog: {
+      shadow: new T.Color(0.92, 0.97, 1.04),
+      highlight: new T.Color(1.01, 1.02, 1.03),
+      saturation: 0.92,
+    },
+    Thunderstorm: {
+      shadow: new T.Color(0.86, 0.95, 1.06),
+      highlight: new T.Color(0.96, 1.01, 1.06),
+      saturation: 0.88,
+    },
+  };
+  const curGradeShadow = new T.Color(0.94, 0.91, 1.12);
+  const curGradeHighlight = new T.Color(1.08, 0.98, 0.88);
+  let curGradeSat = 1.12;
+
   const compositeMat = new T.ShaderMaterial({
     vertexShader: VERT_PASS,
     fragmentShader: `
@@ -491,6 +554,9 @@
       uniform float uExposure;
       uniform vec2 uViewport;
       uniform float uGrade;
+      uniform vec3 uGradeShadow;
+      uniform vec3 uGradeHighlight;
+      uniform float uGradeSat;
       uniform sampler2D tDepth;
       uniform vec2 uClip;
       uniform float uOcclusion;
@@ -585,13 +651,11 @@
 
         col = acesFilm(col * uExposure);
         float luma = dot(col, vec3(.2126, .7152, .0722));
-        vec3 shadows = vec3(.91, 1.015, 1.12);
-        vec3 highlights = vec3(1.055, 1.012, .94);
-        vec3 graded = mix(vec3(luma), col, 1.10);
-        graded *= mix(shadows, highlights, smoothstep(.06, .82, luma));
+        vec3 graded = mix(vec3(luma), col, uGradeSat);
+        graded *= mix(uGradeShadow, uGradeHighlight, smoothstep(.08, .82, luma));
         graded = mix(graded, smoothstep(vec3(0.), vec3(1.), graded), .14);
         col = mix(col, graded, uGrade);
-        col *= 1.0 - uGrade*.26*dot(vUv-.5,vUv-.5);
+        col *= 1.0 - uGrade*.24*dot(vUv-.5,vUv-.5);
         col = linearToSrgb(col);
         gl_FragColor = vec4(col, 1.0);
       }
@@ -607,6 +671,9 @@
       uExposure: { value: 1.1 },
       uViewport: { value: new T.Vector2(1, 1) },
       uGrade: { value: 0 },
+      uGradeShadow: { value: new T.Color(0.94, 0.91, 1.12) },
+      uGradeHighlight: { value: new T.Color(1.08, 0.98, 0.88) },
+      uGradeSat: { value: 1.12 },
       tDepth: { value: null },
       uClip: { value: new T.Vector2() },
       uOcclusion: { value: 0 },
@@ -719,8 +786,16 @@
       ren.render(postScene, postCam);
     }
 
+    const gTarget = GRADE_PRESETS[R.state.weather] || GRADE_PRESETS.Sunset;
+    curGradeShadow.lerp(gTarget.shadow, 0.14);
+    curGradeHighlight.lerp(gTarget.highlight, 0.14);
+    curGradeSat += (gTarget.saturation - curGradeSat) * 0.14;
+
     const uniforms = compositeMat.uniforms;
     uniforms.uGrade.value = tuning.profile.grade;
+    uniforms.uGradeShadow.value.copy(curGradeShadow);
+    uniforms.uGradeHighlight.value.copy(curGradeHighlight);
+    uniforms.uGradeSat.value = curGradeSat;
     uniforms.tDepth.value = sceneRT.depthTexture;
     uniforms.uClip.value.set(cam.near, cam.far);
     uniforms.uOcclusion.value = tuning.ao ? 1 : 0;
@@ -845,6 +920,53 @@
     return track ? registerTexture(tex) : tex;
   }
 
+  // Build a tileable tangent-space normal map from a grayscale canvas (Sobel)
+  function buildNormalFromCanvas(srcCanvas, strength = 1.8) {
+    const size = srcCanvas.width;
+    const h = srcCanvas.height;
+    const sctx = srcCanvas.getContext("2d");
+    const src = sctx.getImageData(0, 0, size, h).data;
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = size;
+    outCanvas.height = h;
+    const octx = outCanvas.getContext("2d");
+    const img = octx.createImageData(size, h);
+    const d = img.data;
+    const lum = (x, y) => {
+      const wx = ((x % size) + size) % size;
+      const wy = ((y % h) + h) % h;
+      const i = (wy * size + wx) * 4;
+      return (src[i] * 0.299 + src[i + 1] * 0.587 + src[i + 2] * 0.114) / 255;
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < size; x++) {
+        const dx =
+          (lum(x + 1, y - 1) +
+            2 * lum(x + 1, y) +
+            lum(x + 1, y + 1) -
+            (lum(x - 1, y - 1) + 2 * lum(x - 1, y) + lum(x - 1, y + 1))) *
+          strength;
+        const dy =
+          (lum(x - 1, y + 1) +
+            2 * lum(x, y + 1) +
+            lum(x + 1, y + 1) -
+            (lum(x - 1, y - 1) + 2 * lum(x, y - 1) + lum(x + 1, y - 1))) *
+          strength;
+        const inv = 1 / Math.hypot(dx, dy, 1);
+        const idx = (y * size + x) * 4;
+        d[idx] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+        d[idx + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+        d[idx + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+        d[idx + 3] = 255;
+      }
+    }
+    octx.putImageData(img, 0, 0);
+    const tex = new T.CanvasTexture(outCanvas);
+    tex.colorSpace = T.NoColorSpace;
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    return tex;
+  }
+
   function grit(base, grain, lanes = true, size = 1024, track = true) {
     return texture(
       size,
@@ -946,23 +1068,51 @@
       sunGlowMat.color.setHex(0xfff1cf);
       sunGlowMat.opacity = 0.75;
       sunGlow.scale.set(220, 220, 1);
+      sunHaze.visible = tuning.level < 8 && s.profile !== "Low";
+      horizonGlowMat.color.setHex(0xd8ecff);
+      horizonGlowMat.opacity = 0.34;
     } else if (n === "Sunset") {
       sunGlow.visible = true;
       sunGlowMat.color.setHex(0xff9d5c);
       sunGlowMat.opacity = 0.95;
       sunGlow.scale.set(320, 320, 1);
+      sunHaze.visible = tuning.level < 8 && s.profile !== "Low";
+      horizonGlowMat.color.setHex(0xff8e52);
+      horizonGlowMat.opacity = 0.58;
     } else if (n === "Night") {
       sunGlow.visible = true;
       sunGlowMat.color.setHex(0x9fb8ff);
       sunGlowMat.opacity = 0.34;
       sunGlow.scale.set(130, 130, 1);
+      sunHaze.visible = false;
     } else {
       sunGlow.visible = false;
+      sunHaze.visible = false;
     }
 
     const stormWeather = n === "Thunderstorm";
     const activeRain = stormWeather && s.weatherEffects;
+    R.state.targetWetness = activeRain ? 1.0 : 0.0;
     if (R.rain) R.rain.visible = activeRain;
+    if (R.roadUniforms) {
+      R.roadUniforms.uRipples.value =
+        activeRain && s.profile !== "Low" ? 1.0 : 0.0;
+    }
+    if (R.lampBeams) {
+      const showBeams =
+        tuning.level < 8 &&
+        s.profile !== "Low" &&
+        (n === "Night" || stormWeather || n === "Sunset" || n === "Fog");
+      R.lampBeams.visible = showBeams;
+      if (R.lampBeamMat) {
+        R.lampBeamMat.opacity =
+          n === "Night"
+            ? 0.16
+            : stormWeather || n === "Fog"
+              ? 0.11
+              : 0.05;
+      }
+    }
     if (R.mountains)
       R.mountains.visible =
         tuning.env.mountains && n !== "Fog" && !stormWeather;
@@ -1150,9 +1300,11 @@
   R.sun = sun;
   R.rim = rim;
   R.head = head;
+  R.nitroLight = nitroLight;
   R.sky = sky;
   R.sunGlow = sunGlow;
   R.sunGlowMat = sunGlowMat;
+  R.sunHaze = sunHaze;
   R.resize = resize;
   // Compile against the same target as the race so the color-space and
   // tone-mapping shader variants are ready before the countdown.
@@ -1176,6 +1328,7 @@
   R.registerTexture = registerTexture;
   R.texture = texture;
   R.grit = grit;
+  R.buildNormalFromCanvas = buildNormalFromCanvas;
   R.radialGlowTexture = radialGlowTexture;
   R.setWeather = setWeather;
   R.applyGraphics = applyGraphics;

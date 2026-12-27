@@ -20,7 +20,9 @@
     hemi,
     sun,
     sunGlow,
+    sunHaze,
     head,
+    nitroLight,
     sky,
     cans,
     zoo,
@@ -582,6 +584,7 @@
   const sunDir = new T.Vector3();
   const sight = new T.Vector3();
   const step = 1 / 90;
+  let splashTimer = 0;
   let previous,
     lastRender,
     deadline,
@@ -766,6 +769,10 @@
             ),
           );
         }
+        if (nitroLight) {
+          nitroLight.intensity = boosting ? 14 + Math.random() * 6 : 0;
+          if (boosting) R.trackPoint(d - 2.8, x, nitroLight.position).setY(0.8);
+        }
       }
       for (const o of state.opponents) {
         o.m.visible = racing && o.finish === Infinity;
@@ -843,16 +850,43 @@
       sun.position.copy(sun.target.position).add(sunOffset);
       refreshLiveReflections(now);
 
+      // Smooth wetness transition + animated GPU ripple clock
+      const targetWet = state.targetWetness || 0;
+      state.wetness += (targetWet - state.wetness) * (1 - Math.exp(-rDt * 1.4));
+      if (R.roadUniforms) {
+        R.roadUniforms.uWetness.value = state.wetness;
+        R.roadUniforms.uTime.value = now * 0.001;
+      }
+
+      // Pulse aviation warning beacons on tall skyline towers
+      if (R.beaconGroup && R.beaconGroup.children.length) {
+        const pulse = Math.sin(now * 0.0038) > 0.35 ? 1.0 : 0.14;
+        for (const sp of R.beaconGroup.children) sp.scale.setScalar(pulse * 2.5);
+      }
+
       if (rain.visible && (!state.paused || preview)) {
         rain.position.copy(pos);
+        const speedTilt = racing ? Math.min(2.2, state.me.s / 26) : 0.3;
         const activeRain = tuning.particle.rainCount;
-        for (let i = 1; i < activeRain * 6; i += 6) {
-          rainPoints[i] -= rDt * 31;
-          if (rainPoints[i] < 0) rainPoints[i] += 26;
-          rainPoints[i + 3] =
-            rainPoints[i] - (tuning.realistic ? 0.36 + 0.095 * (i % 7) : 0.9);
+        for (let i = 0; i < activeRain * 6; i += 6) {
+          rainPoints[i + 1] -= rDt * (30 + speedTilt * 7);
+          if (rainPoints[i + 1] < 0) rainPoints[i + 1] += 26;
+          rainPoints[i + 3] = rainPoints[i] + 0.12 + speedTilt * 0.16;
+          rainPoints[i + 4] =
+            rainPoints[i + 1] -
+            (tuning.realistic ? 0.36 + 0.095 * (i % 7) : 0.9) -
+            speedTilt * 0.28;
         }
         rainGeo.attributes.position.needsUpdate = true;
+
+        splashTimer -= rDt;
+        if (splashTimer <= 0 && tuning.particle.fxScale > 0.25 && R.spawnSplash) {
+          splashTimer = 0.032 / Math.max(0.4, tuning.particle.fxScale);
+          const sd = d + (Math.random() - 0.15) * 42;
+          const sx = (Math.random() * 2 - 1) * 11;
+          R.spawnSplash(R.trackPoint(sd, sx, sight), 0.9);
+        }
+
         if (Math.random() < rDt / 7) state.flash = 0.16;
         state.flash = Math.max(0, state.flash - rDt);
         hemi.intensity =
@@ -925,6 +959,12 @@
           .normalize()
           .multiplyScalar(Math.min(780, cam.far * 0.72));
         sunGlow.position.copy(cam.position).add(sunDir);
+        if (sunHaze && sunHaze.visible) {
+          sunHaze.position
+            .copy(cam.position)
+            .add(sunDir)
+            .setY(sunDir.y * 0.32 + cam.position.y);
+        }
       }
       state.needsRender = false;
 
